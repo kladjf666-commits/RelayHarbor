@@ -1,0 +1,16 @@
+.DS_Store
+/build/
+*.app/
+*.dSYM/
+__pycache__/
+*.py[cod]
+*.path
+*.part
+*.log
+*.bak
+*.plist
+*.yaml
+*.yml
+*.json
+.env*
+browser-mode
