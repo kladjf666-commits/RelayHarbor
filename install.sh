@@ -25,10 +25,10 @@ backup=$(mktemp -d "$runtime/backup.XXXXXX")
 echo "备份位置 $backup"
 cp "$verge" "$backup/Script.js"
 if [[ -f "$agent" ]]; then cp "$agent" "$backup/"; fi
-for f in control.py switch.py; do
+for f in control.py browser_proxy.py firefox_prefs.py switch.py; do
   if [[ -f "$runtime/$f" ]]; then cp "$runtime/$f" "$backup/"; fi
 done
-if [[ ! -f "$runtime/browser-mode" ]]; then printf strict > "$runtime/browser-mode"; fi
+if [[ ! -f "$runtime/browser-mode" ]]; then printf off > "$runtime/browser-mode"; fi
 /usr/bin/python3 - "$agent.new" "$label" "$runtime/switch.py" <<'PY'
 import plistlib,sys
 path,label,script=sys.argv[1:]
@@ -38,10 +38,12 @@ with open(path,'wb') as output:
 PY
 plutil -lint "$agent.new"
 install -m 600 control.py "$runtime/control.py"
+install -m 600 browser_proxy.py "$runtime/browser_proxy.py"
+install -m 600 firefox_prefs.py "$runtime/firefox_prefs.py"
 install -m 600 gateway.py "$runtime/switch.py"
 install -m 600 Script.js "$verge"
 launchctl bootout "$domain/$label" 2>/dev/null || true
 mv "$agent.new" "$agent"
 launchctl bootstrap "$domain" "$agent"
 ln -sfn "$PWD/build/$app" "$HOME/Applications/$app"
-echo "安装完成。请在 Clash Verge 中重新加载配置，使用规则或全局模式。"
+echo "安装完成。请在 Clash Verge 中重新加载配置，保持规则模式。"

@@ -9,6 +9,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>local.relayharbor.ResidentialHelper</string>
 <key>CFBundleExecutable</key><string>ClashPanel</string>
+<key>CFBundleIconFile</key><string>RelayHarbor.icns</string>
 <key>CFBundleName</key><string>住宅 IP 助手</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>1</string>
@@ -18,4 +19,5 @@ PLIST
 clang -fobjc-arc -fblocks -framework Cocoa main.m -o "$app/Contents/MacOS/ClashPanel"
 mkdir -p "$app/Contents/Resources"
 cp control.py "$app/Contents/Resources/"
+cp assets/RelayHarbor.icns "$app/Contents/Resources/"
 codesign --force -s - "$app"

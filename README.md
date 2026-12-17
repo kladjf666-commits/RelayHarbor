@@ -1,146 +1,184 @@
-# RelayHarbor · 住宅 IP 助手
+# ⚠️ Clash 必须使用「规则」模式！
 
-一个为 macOS / Windows 和 Clash Verge Rev 编写的本地出口切换工具。你在 Clash 中选前置节点，在助手中决定是否再经过住宅代理。Chrome、Edge（Windows）和 Firefox 可以共用一套断网策略。
+> [!IMPORTANT]
+> 在 **Clash Verge → 首页 → 代理模式** 选择 **规则**，使用期间保持不变。下文的「全局代理」是住宅 IP 助手顶部的选项。切换 Clash 自身的模式会绕过助手的普通分流规则，独立保护也会阻断新连接。
 
-> Windows 用户可直接查看完整的 [Windows 版使用说明](windows/README.md)。
+## RelayHarbor · 住宅 IP 助手
 
-**已有安装的用户**可直接打开「住宅 IP 助手」，跳到[日常使用](#日常使用)。不要为了切换节点反复运行安装脚本。
+**想让 Google、Claude 所在的浏览器使用住宅 IP，其他软件保持原样？** 关闭顶部「使用住宅 IP」，打开下方「浏览器独立代理」，再从助手接入浏览器。Clash 仍需运行，前置节点仍由你在 Clash 里选。
 
-## 流量如何走
+如果还希望其他软件中原本走代理的请求也使用住宅 IP，打开顶部开关，选「遵循 Clash 规则」。浏览器独立保护继续生效。
 
-Clash 决定哪些连接直连、拦截或交给代理。RelayHarbor 只切换代理出口，不切换 Clash 的模式，不打开系统代理或 TUN。macOS 和 Windows 共用 control.py。
+**建议把日常浏览和重要账号分开。** 例如，用 Edge 接入助手并保持独立保护开启，用普通快捷方式启动 Chrome 处理日常网页。这样无需为了一个普通网站，把已经登录 Google 或 Claude 的窗口一起切回普通分流。更多边界见[浏览器隔离评审](docs/browser-isolation.md)。
 
-| Clash 的选择 | 住宅出口关闭 | 住宅出口开启 |
-| --- | --- | --- |
-| 规则模式，命中主代理组 | 该组原节点 | 该组原节点 → 住宅代理 |
-| 规则模式，命中 DIRECT / REJECT | 直连 / 拦截 | 直连 / 拦截 |
-| 规则模式，命中其他独立策略组 | 保留原选择 | 保留原选择 |
-| 全局模式，Clash 接管的 TCP | GLOBAL 当前选择 | 全局前置 → 住宅代理 |
-| 直连模式 | 由 Clash 直连 | 暂停住宅出口，开关不可操作 |
+[快速上手](#快速上手) · [开关组合](#开关组合) · [浏览器设置](#浏览器设置) · [设计架构](#设计架构) · [安装与升级](#安装与升级) · [故障排查](#故障排查) · [Windows 操作指南](windows/README.md)
 
-例如，订阅把国内站点分给 DIRECT、海外站点分给主组时，规则模式只改变海外站点的出口；全局模式连国内站点也经过住宅代理。地理分类来自订阅。住宅中转只支持 TCP，不承诺 UDP、QUIC 或未被 Clash 接管的流量使用住宅 IP。
+## 快速上手
 
-**节点选择和恢复**
+1. [安装助手](#安装与升级)。在 Clash Verge 加载订阅，选「规则」，从订阅原有代理组选择可用的前置节点。需要其他软件经 Clash 时，按需开启系统代理或 TUN。
+2. 在助手填写服务商提供的 HTTP、HTTPS 或 SOCKS5 入口。服务器只填域名或 IP，端口单独填写，用户名和密码同时填写或同时留空。点击「保存配置」。
+3. 按下面的表选择两个开关。**只保护浏览器时，顶部开关可以一直关着。**
+4. 首次接入前，保存工作并彻底退出目标浏览器。点击「接入 Edge」「接入 Chrome」或「独立启动 Firefox」。已通过助手接入的窗口可以直接切换下方开关。
+5. 打开新连接，按[检查出口](#检查出口)确认实际结果，再登录重要账号。首次启用、关闭最后一个住宅开关或切换订阅时，可能短暂中断连接。
 
-1. 先在 Clash 选好订阅的主代理组及 GLOBAL 节点，再开启住宅出口。助手同时准备两条路径，切换规则和全局模式时无需再次开启。
-2. 开启后，规则前置跟随原主组，全局前置可在 Clash 的「住宅助手 · 全局前置」中调整。若原 GLOBAL 为 DIRECT 或 REJECT，住宅开启期间使用主组作为前置。直接把 GLOBAL 指向其他节点会绕过全局住宅链路，助手据实显示全局状态。
-3. 关闭开关时恢复主组及此前保留的全局选择。如果你已手动改选 GLOBAL，助手保留你的新选择。**关闭窗口只退出界面**，要停用住宅出口请先关掉开关。切换只影响新连接。
+> [!WARNING]
+> **独立保护的范围是经过助手入口的浏览器连接。** 同一浏览器里的所有接入标签页都受影响。助手沿用原有浏览器资料，Cookie、登录状态、历史记录和扩展不会自动分开。普通快捷方式启动的 Chrome 或 Edge 可能完全绕过这个入口。
 
-**升级**：请同时更新全局脚本、后台中转和桌面程序，然后重载 Clash 订阅。Windows 安装器会记录 Python 解释器路径，不能单独替换 exe。旧版硬编码的 DNS 和 GeoSite 补充规则不再自动添加。
+## 开关组合
 
-## 安装前检查
+顶部控制交给 Clash 常规分流的流量。下方控制已接入助手的浏览器。表中「走住宅」指经原有前置节点访问住宅代理，核验失败时受保护的浏览器请求会被阻断。
 
-- **macOS**：图形登录会话、Xcode Command Line Tools 和可用的 `/usr/bin/python3`（3.9 或以上）。可运行 `xcode-select --install` 安装开发工具。
-- **Windows**：Windows 10 / 11（自带 .NET Framework 4 编译器 `csc.exe`，无需额外安装 SDK）和可用的 Python 3.9 或以上（加入 PATH）。
-- 已安装并启动 Clash Verge Rev，使用 Mihomo 内核。启用混合端口（浏览器入口通过本机控制接口读取实际端口），并启用本机控制接口（macOS 为 Unix 套接字，Windows 为命名管道 `\\.\pipe\verge-mihomo`）。路径见 `control.py`。
-- 订阅需要包含一条 `MATCH,组名` 或 `FINAL,组名`，目标需要是订阅中定义的代理组。增强脚本按这个组名识别代理规则，其他独立策略组不会自动接入住宅链路。GLOBAL 需支持选择助手出口，适用于默认的 GLOBAL 组。
-- 准备代理商提供的服务器、端口、协议和认证信息。仓库不附带订阅、节点、账号或密码。
+| 顶部「使用住宅 IP」 | 其他由 Clash 接管的软件 | 浏览器独立代理关 | 浏览器独立代理开 |
+| --- | --- | --- | --- |
+| 关闭 | 按原订阅分流 | 按原订阅分流 | **只走住宅** |
+| 开启，遵循 Clash 规则 | 直连和拦截保留，代理请求走住宅 | 同左 | **只走住宅** |
+| 开启，全局代理 | 接管的 TCP 统一走住宅 | 同左 | **只走住宅，并核验出站链** |
 
-## 从源码安装
+例如，某网站在订阅里匹配 `DIRECT`。顶部选「遵循 Clash 规则」时，普通应用仍直连该网站，开启独立保护的浏览器则经住宅代理访问。**独立保护也会跳过订阅中的 `REJECT` 拦截**，依赖订阅过滤广告或限制访问时需要留意。
 
-只在自己的 Mac 用户下运行，不要使用 sudo。先退出已有的住宅 IP 助手。安装会替换 Clash Verge 的全局增强脚本，并重启本用户的后台中转，已有连接可能短暂中断。
+- **关闭下方开关**会把已接入窗口交回 Clash 当前分流。允许直连的请求可能暴露本地公网 IP。若顶部仍选全局代理，网页显示的出口可能不变，但独立核验已经停止。
+- **关闭顶部开关**后，下方开关仍可单独工作。关闭两个开关才会停止住宅转发。关掉助手窗口只退出界面，后台继续运行。
+- **更换住宅账号或入口**前先结束敏感会话，关闭两个开关，再保存新配置并按需开启。更换服务器、协议、端口或用户名后需重新输入密码。
 
-```bash
-git clone https://github.com/kladjf666-commits/RelayHarbor.git
-cd RelayHarbor
-./build.sh
-./install.sh
+## 浏览器设置
+
+### 什么时候需要重启
+
+| 情况 | 操作 |
+| --- | --- |
+| 当前窗口已经接入助手 | 直接切换独立开关，等连接重建后刷新网页。旧连接会断开，下载和通话可能中断 |
+| Chrome 或 Edge 从普通图标启动，未带助手参数 | 完全退出后从助手接入一次。单独打开开关无法接管已运行的普通进程 |
+| Chrome 或 Edge 完全退出后再次使用 | 再从助手接入。即使先关闭保护，也能从助手启动，之后随时切换 |
+| Firefox 已写入助手配置 | 同一份个人配置会记住代理。切开关无需重启，彻底解除接入见下文 |
+
+**Chrome / Edge**　Windows 支持两者，macOS 界面提供 Chrome。退出时注意后台进程，macOS 使用 ⌘Q。在 `chrome://version` 或 `edge://version` 的命令行查找 `--proxy-server=http://127.0.0.1:18758`。助手同时限制本地解析和 WebRTC 非代理 UDP，禁用 QUIC，并请求恢复上次会话。这些参数在当前进程中持续生效。
+
+**Firefox**　先从 `about:support` 确认包含 `prefs.js` 的配置目录。打开独立保护并点击「独立启动 Firefox」。助手向该目录的 `user.js` 写入带标记的设置，配置 HTTP / HTTPS 代理、禁止失败后自动直连、关闭 DNS 预取、独立 DoH 和 HTTP/3，并限制 WebRTC ICE。回环地址排除在代理之外。已有 `user.js` 首次修改前会备份。
+
+### 检查出口
+
+1. **确认接入。** 看浏览器的实际启动参数或 Firefox 代理设置。界面开关开启只能说明已选择保护策略。
+2. **确认出站链。** 在 Clash「连接」中查看新请求，核对目标网站和 `__relayharbor_exit_` 开头的内部住宅出站。前置节点延迟正常只说明测速链路可用。
+3. **确认网站看到的地址。** 在同一浏览器中通过可信的检测页比较多个 HTTP 出口，再分别看 DNS 和 WebRTC。DNS 结果通常表示解析器地址。限流、超时或没有结果的项目不能算通过。WebRTC 可能使用不同网络路径，见 [RFC 8828 第 3 节](https://www.rfc-editor.org/rfc/rfc8828.html#section-3)。
+4. **出现意外地址时**，先暂停敏感操作，记录是哪一类检测、哪个站点出现差异。重建连接再核对。关闭独立开关可能允许直连，不宜用它排查正在登录的页面。
+
+### 恢复浏览器设置
+
+只想跟随 Clash 时，关闭独立开关即可。已接入的窗口仍依赖本机后台和 Clash。要完全解除这项依赖，先关闭敏感页面，再按浏览器操作。
+
+- **Chrome / Edge**　彻底退出后从普通快捷方式启动，检查命令行不再带有 `18758`。系统代理或 TUN 仍可接管流量。
+- **Firefox**　完全退出后关闭独立开关。若关开关时 Firefox 仍在运行，退出后从助手点一次「正常启动 Firefox」，选择同一配置。助手会移除管理区块并尝试恢复记录的偏好。如果恢复失败，先备份当前文件，核对 `user.js.before-residential-helper` 和 `about:config`，保留自己后续修改的设置。
+
+## 设计架构
+
+### 流量从哪里经过
+
+```mermaid
+flowchart TD
+    B["已接入的浏览器"] --> G["助手本机入口 127.0.0.1:18758"]
+    G -->|独立保护开| L["Mihomo 专用入口 · 绑定住宅出站"]
+    G -->|独立保护关| M["Clash 常规分流"]
+    A["系统代理或 TUN 接管的其他应用"] --> M
+    M -->|顶部关闭| S["订阅原规则"]
+    M -->|遵循规则| R{"订阅匹配结果"}
+    R -->|直连或拒绝| D["按原策略处理"]
+    R -->|代理| P["原规则指定的组或节点"]
+    M -->|全局代理| F["全局前置"]
+    L --> F
+    P --> H["住宅代理"]
+    F --> H
+    H --> T["目标网站"]
+    G -.->|独立核验失败| X["断开连接，不回退直连"]
 ```
 
-1. `build.sh` 单独执行时仅编译并本地签名，生成 `build/住宅 IP 助手.app`。安装脚本也会执行编译。
-2. 若现有全局脚本与项目不一致，安装器会停止。先比较两个文件，已有自定义逻辑需要手工合并。确认可以替换时执行下面的命令。
+**两个端口各管一段。** 浏览器始终只需要知道 `18758`。后台根据下方开关选择 Clash 混合端口或带认证、随机端口的 [Mihomo 本机入口](https://wiki.metacubex.one/config/inbound/listeners/)。因此已有窗口可以原地切换。两个入口共用同一个 Mihomo 内核、订阅和住宅配置。
 
-   ```bash
-   diff -u "$HOME/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/profiles/Script.js" Script.js
-   ./install.sh --replace-script
-   ```
+### 前置选择和测速
 
-3. 记录终端打印的备份目录。安装器会将后台程序复制到用户应用支持目录，并在 `~/Applications` 创建应用链接。请保留本地仓库及其 build 目录。
-4. 在 Clash Verge 中重新加载当前订阅，选择「规则」或「全局」模式。在「代理」页选择前置节点。需要其他应用使用 Clash 时，按需启用系统代理或 TUN。
-5. 打开 `~/Applications/住宅 IP 助手.app`。首次使用可先保持住宅开关关闭，完成配置后再开启。
+- 遵循规则时，助手保留规则顺序、匹配条件、直连和拒绝策略，给不同的代理目标分别创建内部住宅出站。住宅出站的 `dialer-proxy` 引用原组或节点。同一目标可被多条规则复用。
+- 独立浏览器和全局代理共用前置选择逻辑。优先取 `MATCH` 或 `FINAL` 指向的代理，其次取代理规则引用的第一个手动组、其他已选代理的手动组，最后尝试内置 `GLOBAL`。这不要求切换 Clash 的内核模式。若前置组选了 `DIRECT`，住宅服务商可能拒绝本地网络接入。
+- 助手不新增代理组，也不替用户选择具体节点。原始节点保留原协议与参数。自动包含节点的组会过滤内部住宅出站，内置 `GLOBAL` 保留原有成员。原生测速、自动选择和故障转移仍测试原节点。
+- 住宅链路只支持 TCP。助手为走住宅的代理规则增加拒绝保护，防止不支持的 UDP 落到后续直连规则。遵循规则时明确匹配直连的 UDP 仍可直连。助手全局代理拒绝其余被接管的非 TCP 流量。
 
-### Windows 安装
+### 建立连接时查什么
 
-完整说明、Chrome / Edge / Firefox 适配细节与故障排查请参见 [windows/README.md](windows/README.md)。快速安装（普通用户权限 PowerShell）：
+[浏览器后台](gateway.py) 收到请求后，[核验模块](browser_proxy.py) 检查 Clash 模式、专用入口和住宅出站，再发送只包含隧道目标与必要代理认证的 `CONNECT`。Mihomo 返回成功后，后台还要核对 `/connections` 中的源端口、目标主机与端口、入口名称与端口、指定代理及实际出站链。核验通过后才转发浏览器 TLS 握手或 HTTP 内容。
+
+若没有专用入口记录，只有严格匹配「全部 TCP → 住宅出站，其他 → 拒绝」的全局配置才能使用混合端口进行核验。普通规则分流下缺少专用入口会阻断受保护请求。Clash 不可用、核验失败或超时都不会触发自动直连。
+
+**核验的边界**　建立隧道时目标地址已交给 Clash。助手验证内核报告的路径，无法证明住宅服务商最终使用哪个公网地址，也无法约束绕过入口的扩展、其他进程或所有 UDP 流量。切换开关无法撤回已经发出的请求。
+
+### 配置如何生效
+
+| 组件 | 职责 |
+| --- | --- |
+| [Windows 界面](windows/MainForm.cs) · [macOS 界面](main.m) | 保存住宅配置、选择分流、设置独立保护、接入浏览器 |
+| [控制器](control.py) | 读取 Verge 生成的 `clash-verge.yaml` 和内核状态，生成内存配置，应用后核对代理组成员 |
+| [浏览器后台](gateway.py) | 安装为 `switch.py`，监听浏览器入口，切断不再符合开关状态的连接，监测订阅变化 |
+| [连接核验](browser_proxy.py) · [Firefox 偏好](firefox_prefs.py) | 核对住宅出站链，管理 Firefox 指定配置目录中的偏好 |
+| [全局增强脚本](Script.js) | 原样返回订阅配置。住宅转发由控制器在运行时配置 |
+
+控制器通过 Windows 命名管道或 macOS Unix 套接字访问本机内核，使用 `PUT /configs?force=false` 加载配置，不写回订阅源。顶部关闭、独立保护开启时，只准备浏览器需要的住宅入口，保留普通应用的订阅规则。
+
+切换或导入订阅后，后台等待 Verge 更新本地配置，再重新识别前置和分流目标。当前解析器面向 Verge 生成的块状 YAML。遇到特殊格式、控制接口不可用或订阅与内核状态不一致时，适配可能失败。**切换期间请暂停敏感访问**，尤其是未接入独立保护的应用。
+
+## 安装与升级
+
+准备已加载订阅的 Clash Verge Rev 和原版 Mihomo，启用本机控制接口、混合端口及记忆选择 `profile.store-selected: true`。从仓库根目录执行命令。安装前保存工作，退出浏览器，关闭独立开关和顶部开关，再退出助手。安装会更新本机后台及全局脚本。
+
+**Windows 10 / 11**　需要本机 .NET Framework 4 编译器和 Python 3.9 及以上。请在普通用户 PowerShell 中执行安装命令。
 
 ```powershell
-git clone https://github.com/kladjf666-commits/RelayHarbor.git
-cd RelayHarbor
-powershell -ExecutionPolicy Bypass -File .\windows\build.ps1
-powershell -ExecutionPolicy Bypass -File .\windows\install.ps1
+powershell -ExecutionPolicy Bypass -File .\windows\install.ps1 -DesktopShortcut
 ```
 
-如全局脚本与项目不同，检查差异后加 `-ReplaceScript` 参数覆盖；卸载可运行 `powershell -ExecutionPolicy Bypass -File .\windows\uninstall.ps1`。
+**macOS**　需要 Xcode Command Line Tools 和可用的 `/usr/bin/python3` 3.9 及以上。运行 `./install.sh`。安装器会让 `~/Applications/住宅 IP 助手.app` 指向仓库中的构建产物，请保留仓库和 `build` 目录。
 
-## 日常使用
+若安装器提示全局脚本不同，先比较差异并保存自定义逻辑。确认可以替换后，Windows 使用 [Windows 安装说明](windows/README.md#安装与升级) 中的 `-ReplaceScript`，macOS 运行 `./install.sh --replace-script`。安装后记录备份位置，在 Verge 重新加载本地配置并确认「规则」模式。
 
-### 添加或更换住宅代理
+## 本地文件与隐私
 
-1. 选择 HTTP、HTTPS 或 SOCKS5。协议以服务商说明为准，端口 443 也可能使用普通 HTTP。
-2. 服务器填写域名或 IP，端口单独填写。例如 `proxy.example.com` 和 `8080`。不要粘贴包含密码的完整 URL。
-3. 用户名和密码一起填写，免认证时两项都留空。更改服务器、协议、端口或用户名后需重新输入密码。
-4. 点击「保存配置」。保存不会自动开启出口。「撤销修改」可恢复上一次保存的内容。
-5. 打开「使用住宅 IP」。切换会作用于该策略组后续建立的连接，长连接可能沿用旧出口。切换前置节点或订阅仍在 Clash 中完成，切换订阅后请查看助手显示的实际状态。
-
-窗口关闭后，后台中转和 Clash 仍可继续工作。开关反映本机策略组选择，不能证明远端代理可用。住宅代理本身认证失败不会自动把同一个请求重发到直连线路。
-
-### Chrome 和 Firefox
-
-先用 **⌘Q** 完全退出目标浏览器，再点击对应的「配置并启动」按钮。两款浏览器共用本机 HTTP 入口 `127.0.0.1:18758` 和同一个下拉菜单。切换策略会中断旧的代理连接，请先完成下载或提交表单。
-
-| 断网策略 | Clash 可用 | 本机 Clash 入口不可用 |
+| 平台 | 助手运行目录 | 后台启动方式 |
 | --- | --- | --- |
-| 自动直连 | 使用 Clash 当前模式和节点 | 本机控制端点不存在或连接被拒时尝试直连，可能暴露本地 IP |
-| 同步断网 | 使用 Clash 当前模式和节点 | 不回退，连接失败 |
+| Windows | `%APPDATA%\RelayHarbor\browser-switch\` | 当前用户计划任务，注册失败时使用登录启动项 |
+| macOS | `~/Library/Application Support/Firefox Oregon Relay/browser-switch/` | 用户级 LaunchAgent `local.oregon.browser-switch` |
 
-新安装默认同步断网，升级保留原选择。两种策略均不再访问第三方网站探测前置节点。Clash 仍在线时，即使节点超时、规则拒绝或住宅认证失败，也不会改走直连。
+**`residential.json` 保存明文住宅凭据，`browser-route.json` 包含本机专用入口的认证信息。** 不要公开运行目录、订阅、备份、原始日志或带有账号和地址的截图。`18758` 只监听回环地址，其他本机进程也可能使用它。
 
-- **Chrome** 每次完全退出后都从助手启动。启动参数指定本地代理、限制本地解析和非代理 WebRTC UDP。从 Dock 直接启动可能缺少这些参数。
-- **Firefox** 会在所选用户目录的 `user.js` 写入带注释的设置块，设置 HTTP/HTTPS 代理、关闭独立 DoH 和 DNS 预取并限制 WebRTC。若出现目录选择框，选择含 `prefs.js` 的实际配置目录，可在 `about:support` 找到。原文件存在时会备份为 `user.js.before-residential-helper`。
+`residential-mode` 记录顶部的分流方式，`browser-mode` 记录独立开关，`firefox-managed.json` 记录 Firefox 配置位置与原有偏好。`backup.*` 保存安装器备份。
 
-同步断网只约束经过该入口的连接，不是系统防火墙。浏览器扩展、其他用户配置、回环地址或单独建立的 UDP 连接可能不受其控制。
+## 故障排查
 
-## DNS 与规则
-
-助手保留 Clash 的 DNS、fallback、GeoIP、规则顺序及直连策略。若要继续使用特定的国内外 DNS 分流，请在 Clash 中独立配置。助手不根据解析结果再次判断网站地区。浏览器的防预取设置只作用于助手配置的浏览器。
-
-## 本机组件与端口
-
-| 文件或端口 | 用途 |
+| 现象 | 优先检查 |
 | --- | --- |
-| main.m / windows/MainForm.cs | macOS AppKit / Windows WinForms 界面、保存配置、浏览器启动 |
-| Script.js | Clash 全局增强脚本，包装主组出口并增加本机监听器 |
-| control.py | 通过本机 Unix 套接字（macOS）或命名管道（Windows）读取或选择住宅出口 |
-| gateway.py | 后台中转，安装后名称为 switch.py |
-| 动态混合端口 / 18758 | Clash 混合入口 / 浏览器入口 |
-| 18760 / 18763 | 订阅主组前置 / 全局前置 |
-| 18762 | 住宅中转 |
+| 顶部显示关闭，浏览器仍走住宅 | 下方独立开关是否开启。只保护浏览器时，这是预期行为 |
+| 关了独立开关，出口没变 | 顶部全局代理或当前网站的代理规则仍可能使用同一住宅出口 |
+| 开关打开，网站仍看到其他地址 | 检查实际启动参数、配置目录、代理扩展和旧连接，按[检查出口](#检查出口)逐项核对 |
+| `ERR_TUNNEL_CONNECTION_FAILED` 或 502 | 检查助手后台、Clash 规则模式、住宅认证、前置可达性及专用入口。保护开启时核验失败会拒绝连接 |
+| 节点测速正常，住宅网站打不开 | 测速只覆盖前置。核对住宅协议、服务商来源限制、账号和端口，勿仅根据端口猜协议 |
+| 换订阅后持续阻断 | 确认新订阅和本机控制接口已就绪。暂停访问，重建配置后再验证出口 |
 
-## 隐私与故障排查
+Windows 后台检查见[Windows 故障排查](windows/README.md#故障排查)。macOS 可运行 `launchctl print "gui/$(id -u)/local.oregon.browser-switch"` 和 `lsof -nP -iTCP:18758 -sTCP:LISTEN`。
 
-配置位于 `~/Library/Application Support/Firefox Oregon Relay/browser-switch/`（macOS）或 `%APPDATA%\RelayHarbor\browser-switch\`（Windows）。**residential.json 含明文密码**，保存时限制当前用户访问。旧版安装可能从 Clash 配置目录里的 `oregon-private/node.yaml` 读取初始值。不要上传这些文件、订阅、日志或应用支持目录。能访问回环端口的其他本机进程也可能使用代理流量。普通 HTTP 代理认证不提供额外的传输加密。
+## 卸载与回退
 
-| 现象 | 处理 |
-| --- | --- |
-| 开关灰色、提示重载 | 检查规则或全局模式、主策略组、控制套接字以及全局脚本是否生效 |
-| 打开住宅出口后出现 502 | 检查前置节点、代理协议、端口、密码、服务商白名单和 HTTPS 证书 |
-| 浏览器没有应用策略 | 确认目标浏览器完全退出后从助手启动，检查扩展和 Firefox 用户目录 |
-| 登录后中转未启动 | 运行下方命令查看启动项，检查端口占用和 Python 版本 |
+1. 完全退出接入的浏览器，关闭独立开关，再关闭顶部开关。按[恢复浏览器设置](#恢复浏览器设置)核对 Firefox 偏好，最后退出助手。
+2. Windows 按[卸载说明](windows/README.md#卸载与回退)操作。macOS 用下列命令停止用户服务并禁用登录启动。
+3. 如需恢复原有全局脚本，核对 `backup.*` 中的 `Script.js`，将选定文件放回 Verge 的 `profiles` 目录并重新加载本地配置。确认其他应用联网正常后，再处理程序链接和含凭据的运行目录。
 
 ```bash
-launchctl print "gui/$(id -u)/local.oregon.browser-switch"
-/usr/bin/python3 --version
+launchctl bootout "gui/$(id -u)/local.oregon.browser-switch"
+mv "$HOME/Library/LaunchAgents/local.oregon.browser-switch.plist" "$HOME/Library/LaunchAgents/local.oregon.browser-switch.plist.disabled"
 ```
 
-## 回退
+## 开发验证
 
-1. 先关闭住宅出口。退出 Chrome 后从普通图标启动。退出 Firefox，恢复原先的 user.js 或移除标记块，再从设置或 about:config 恢复对应的代理、DNS 和 WebRTC 偏好。
-2. 把安装时备份的 Script.js 放回 Clash Verge 的 profiles 目录并重新加载配置。升级回退时同时恢复相应版本的中转文件和启动项。
-3. 若不再使用中转，运行以下命令停止服务并移走登录启动项。
+使用本机已有的依赖在仓库根目录运行。Windows 可将 `python3` 换为 `python`，最后一条命令需指定本地 Mihomo 可执行文件。
 
-   ```bash
-   launchctl bootout "gui/$(id -u)/local.oregon.browser-switch"
-   mv "$HOME/Library/LaunchAgents/local.oregon.browser-switch.plist" "$HOME/Library/LaunchAgents/local.oregon.browser-switch.plist.disabled"
-   ```
+```bash
+python3 -B -m unittest discover -s tests
+node tests/rules.js
+python3 -B tests/loopback.py /path/to/mihomo
+```
 
-4. 确认浏览器和其他应用已恢复原来的网络设置，再移除应用链接和不再需要的本地配置。请单独处理含密码的文件。
+[回环测试](tests/loopback.py) 使用临时目录、独立内核和固定本机节点，覆盖规则、全局、仅浏览器、开关往返和原生测速。它不切换用户节点，也无法证明公网出口或浏览器所有网络路径都符合预期。架构审查和待验证的改进见[浏览器隔离评审](docs/browser-isolation.md)。

@@ -4,6 +4,7 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $buildDir = Join-Path $repoRoot 'build'
 $srcFile  = Join-Path $PSScriptRoot 'MainForm.cs'
 $manifest = Join-Path $PSScriptRoot 'app.manifest'
+$icon     = Join-Path $repoRoot 'assets\RelayHarbor.ico'
 $outExe   = Join-Path $buildDir '住宅 IP 助手.exe'
 
 $cscCandidates = @(
@@ -26,6 +27,7 @@ $args = @(
     '/utf8output',
     '/optimize+',
     "/win32manifest:$manifest",
+    "/win32icon:$icon",
     '/r:System.dll',
     '/r:System.Core.dll',
     '/r:System.Drawing.dll',

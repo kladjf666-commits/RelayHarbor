@@ -2,8 +2,9 @@
 #include <arpa/inet.h>
 #include <sys/stat.h>
 @interface Panel:NSObject<NSApplicationDelegate,NSTextFieldDelegate>{
- NSString *policyPath; NSPopUpButton *policy; NSTextField *explain,*binfo;
- NSWindow *win; NSSwitch *toggle; NSPopUpButton *kind;
+ NSString *policyPath; NSTextField *explain,*binfo;
+ NSWindow *win; NSSwitch *toggle,*independent; NSPopUpButton *kind,*route;
+ NSString *front;
  NSTextField *host,*port,*user,*pass,*status,*note;
  NSString *file,*state; NSDictionary *saved; BOOL dirty,busy;
 }
@@ -23,24 +24,32 @@
  [f setAccessibilityLabel:title];[win.contentView addSubview:f];return f;
 }
 -(void)render {
- NSString *generated=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash-verge.yaml"];
- BOOL pending=![[NSString stringWithContentsOfFile:generated encoding:NSUTF8StringEncoding error:nil] containsString:@"residential-global"];
- BOOL global=[state hasPrefix:@"global_"];
- BOOL on=[state isEqual:@"on"]||[state isEqual:@"global_on"];
- BOOL ready=on||[state isEqual:@"off"]||[state isEqual:@"global_off"];
- toggle.state=on?NSControlStateValueOn:NSControlStateValueOff;
- toggle.enabled=!busy&&ready&&(on||(!dirty&&saved!=nil));
- status.stringValue=on?@"已开启   ·   代理规则 → Clash 节点 → 住宅 IP":@"已关闭   ·   使用订阅原有节点";
- if(global)status.stringValue=on?@"已开启（全局） · Clash 接管的 TCP 走住宅 IP":@"已关闭（全局） · 使用 Clash 的 GLOBAL 选择";
- if(!ready)status.stringValue=[state isEqual:@"mode"]?@"请在 Clash Verge 选择「规则」或「全局」模式":@"请在 Clash Verge 重新加载订阅配置";
- if(pending&&ready)status.stringValue=on?@"住宅已开启 · 请重载 Clash 配置以启用新版出口控制":@"住宅已关闭 · 请重载 Clash 配置以启用新版出口控制";
- status.textColor=ready&&!pending?(on?NSColor.systemBlueColor:NSColor.secondaryLabelColor):NSColor.systemOrangeColor;
+ BOOL global=[state isEqual:@"global_on"];
+ BOOL on=global||[state isEqual:@"on"];
+ BOOL pending=[state isEqual:@"pending"]||[state isEqual:@"bypass"];
+ BOOL ready=on||[state isEqual:@"off"]||[state isEqual:@"browser_only"];
+ toggle.state=(on||pending)?NSControlStateValueOn:NSControlStateValueOff;
+ toggle.enabled=!busy&&(on||pending||(ready&&!dirty&&saved!=nil));
+ route.enabled=!busy&&ready&&!dirty;
+ if(on)[route selectItemAtIndex:global?1:0];
+ status.stringValue=on?@"已启用规则分流 · 各代理策略沿用原节点，直连和拦截不变":@"已关闭 · 使用 Clash 原有模式和节点";
+ if([state isEqual:@"browser_only"])status.stringValue=@"已关闭 · 其他应用按原规则联网，仅浏览器使用住宅出口";
+ if(global)status.stringValue=[@"已启用全局代理 · 前置为 " stringByAppendingString:front?:@""];
+ if(!ready)status.stringValue=@"请检查 Clash 配置和本机控制接口";
+ if([state isEqual:@"mode"])status.stringValue=@"请先在 Clash 选择规则或全局模式";
+ if([state isEqual:@"legacy"])status.stringValue=@"检测到旧版住宅出口，请重载 Clash 本地配置";
+ if([state isEqual:@"unsupported"])status.stringValue=@"无法识别订阅目标，请检查记忆选择和住宅配置";
+ if([state isEqual:@"stale"])status.stringValue=@"订阅正在更新，请稍后重试";
+ if([state isEqual:@"pending"])status.stringValue=@"住宅未生效 · 正在等待订阅适配，可关闭开关取消";
+ if([state isEqual:@"bypass"])status.stringValue=@"住宅未生效 · 请将 Clash 切回规则模式";
+ [self updateBrowserStatus];
+ status.textColor=ready?(on?NSColor.systemBlueColor:NSColor.secondaryLabelColor):NSColor.systemOrangeColor;
 }
 -(void)sync:(NSString*)action {
  if(busy){if(![action isEqual:@"read"]){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,200*NSEC_PER_MSEC),dispatch_get_main_queue(),^{[self sync:action];});toggle.enabled=NO;}return;}
  busy=YES;
  BOOL change=![action isEqual:@"read"];
- if(change){toggle.enabled=NO;status.stringValue=@"正在切换 Clash 出口…";}
+ if(change){toggle.enabled=NO;route.enabled=NO;status.stringValue=@"正在切换 Clash 出口…";}
  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
    NSTask *task=[NSTask new];task.executableURL=[NSURL fileURLWithPath:@"/usr/bin/python3"];
    task.arguments=@[@"-I",[[NSBundle mainBundle] pathForResource:@"control" ofType:@"py"],action];
@@ -51,18 +60,23 @@
       result=[[[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
    }
    dispatch_async(dispatch_get_main_queue(),^{
-      self->busy=NO;self->state=result;[self render];
-      if(change&&![action isEqual:result]&&![result isEqual:[@"global_" stringByAppendingString:action]]){self->note.stringValue=@"切换未完成，请检查 Clash 配置后重试。";self->note.textColor=NSColor.systemRedColor;}
+      NSRange sep=[result rangeOfString:@"|"];
+      self->front=sep.location==NSNotFound?@"":[result substringFromIndex:sep.location+1];
+      self->state=sep.location==NSNotFound?result:[result substringToIndex:sep.location];
+      self->busy=NO;[self render];
+      NSString *expected=[action isEqual:@"global"]?@"global_on":([action isEqual:@"rule"]?@"on":@"off");
+      if(change&&![self->state isEqual:expected]&&!([action isEqual:@"off"]&&([self->state isEqual:@"mode"]||[self->state isEqual:@"browser_only"]))){self->note.stringValue=@"切换未完成，请检查 Clash 配置后重试。";self->note.textColor=NSColor.systemRedColor;}
    });
  });
 }
 -(void)change:(id)sender {
- [self sync:toggle.state==NSControlStateValueOn?@"on":@"off"];
+ if(sender==route&&toggle.state!=NSControlStateValueOn)return;
+ [self sync:toggle.state==NSControlStateValueOn?(route.indexOfSelectedItem==1?@"global":@"rule"):@"off"];
 }
 -(void)edit:(id)sender {
  dirty=YES;
  if(sender==host||sender==port||sender==kind||sender==user)pass.stringValue=@"";
- note.stringValue=@"尚未保存。保存后对新连接生效。";note.textColor=NSColor.systemOrangeColor;
+ note.stringValue=@"尚未保存。开启中修改配置，请保存后重新开启。";note.textColor=NSColor.systemOrangeColor;
  [self render];
 }
 -(void)controlTextDidChange:(NSNotification*)n {[self edit:n.object];}
@@ -91,20 +105,43 @@
  NSError *err=nil;
  NSData *data=[NSJSONSerialization dataWithJSONObject:obj options:0 error:&err];
  if(!data||![data writeToFile:file options:NSDataWritingAtomic error:&err]){[NSApp presentError:err];return;}
- saved=obj;[self restore:nil];note.textColor=NSColor.systemGreenColor;note.stringValue=@"已保存到本机，开关状态保持不变。";
+ saved=obj;[self restore:nil];note.textColor=NSColor.systemGreenColor;note.stringValue=@"已保存。若正在使用旧出口，请关闭两个开关后按需重开。";
+}
+-(void)updateBrowserStatus {
+ BOOL enabled=independent.state==NSControlStateValueOn;
+ BOOL blocked=enabled&&![state isEqual:@"global_on"]&&![state isEqual:@"on"]&&![state isEqual:@"browser_only"];
+ explain.stringValue=!enabled?@"已关闭 · 已接入的浏览器按 Clash 当前规则联网，可能直连。":blocked?@"暂时阻断 · 等待住宅入口就绪，请保持 Clash 规则模式。":@"已接入的浏览器单独走住宅出口，核验失败即断网。";
+ explain.textColor=blocked?NSColor.systemOrangeColor:NSColor.secondaryLabelColor;
 }
 -(void)showPolicy {
  NSString *v=[NSString stringWithContentsOfFile:policyPath encoding:NSUTF8StringEncoding error:nil];
- BOOL strict=![[v stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] isEqual:@"auto"];
- [policy selectItemAtIndex:strict?1:0];
- explain.stringValue=strict?@"遵循 Clash 当前模式。Clash 不可用时停止访问。":@"遵循 Clash 当前模式。仅本地入口不可用时直连，可能暴露 IP。";
+ v=[v stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+ BOOL enabled=[v isEqual:@"home-auto"]||[v isEqual:@"home-strict"]||[v isEqual:@"strict-clash"];
+ independent.state=enabled?NSControlStateValueOn:NSControlStateValueOff;
+ [self updateBrowserStatus];
+ for(NSView *view in win.contentView.subviews){
+  if(![view isKindOfClass:NSButton.class]||view.tag<101||view.tag>102)continue;
+  ((NSButton*)view).title=view.tag==102?(enabled?@"独立启动 Firefox":@"正常启动 Firefox"):@"接入 Chrome";
+ }
+}
+-(BOOL)configureFirefox:(NSString*)profile {
+ NSString *script=[[policyPath stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"firefox_prefs.py"];
+ NSTask *task=[NSTask new];task.executableURL=[NSURL fileURLWithPath:@"/usr/bin/python3"];
+ NSString *action=independent.state==NSControlStateValueOn?@"on":@"off";
+ task.arguments=profile?@[@"-I",script,action,profile]:@[@"-I",script,@"restore"];
+ if(![task launchAndReturnError:nil])return NO;
+ [task waitUntilExit];return task.terminationStatus==0;
 }
 -(void)policyChanged:(id)sender {
- NSString *value=policy.indexOfSelectedItem==1?@"strict":@"auto";
+ BOOL enabled=independent.state==NSControlStateValueOn;
+ if(enabled&&(!saved||dirty)){[self showPolicy];binfo.stringValue=@"请先填写并保存住宅代理。";return;}
+ NSString *value=enabled?@"strict-clash":@"off";
  NSError *err=nil;
  if(![value writeToFile:policyPath atomically:YES encoding:NSUTF8StringEncoding error:&err])[NSApp presentError:err];
  [self showPolicy];
- binfo.stringValue=err?@"保存失败":@"已保存。两款浏览器通过 18758 接入的旧连接将断开。";
+ binfo.stringValue=err?@"保存失败":enabled?@"已接入的窗口已开启保护，刷新网页即可。":@"已接入的窗口已交回 Clash，刷新网页即可。";
+ if(!err&&!enabled&&![NSRunningApplication runningApplicationsWithBundleIdentifier:@"org.mozilla.firefox"].count&&![self configureFirefox:nil])
+  binfo.stringValue=@"请彻底退出 Firefox，再点击正常启动以恢复原配置。";
 }
 -(NSString*)firefoxProfile {
  NSFileManager *fm=NSFileManager.defaultManager;
@@ -127,46 +164,16 @@
  if(![fm fileExistsAtPath:[selected stringByAppendingPathComponent:@"prefs.js"]])return nil;
  return selected;
 }
--(BOOL)configureFirefox:(NSString*)profile {
- NSString *path=[profile stringByAppendingPathComponent:@"user.js"];
- NSFileManager *fm=NSFileManager.defaultManager;
- NSError *err=nil;
- NSString *s=@"";
- if([fm fileExistsAtPath:path]){
-    if(![[fm attributesOfItemAtPath:path error:nil][NSFileType] isEqual:NSFileTypeRegular])return NO;
-    s=[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:&err];
-    if(!s){[NSApp presentError:err];return NO;}
- }
- NSString *begin=@"// BEGIN ResidentialHelper managed proxy",*end=@"// END ResidentialHelper managed proxy";
- NSRange start=[s rangeOfString:begin],finish=[s rangeOfString:end];
- if(start.location!=NSNotFound){
-   if(finish.location==NSNotFound||finish.location<start.location)return NO;
-   s=[s stringByReplacingCharactersInRange:NSMakeRange(start.location,NSMaxRange(finish)-start.location) withString:@""];
- }
- NSString *prefs=@"user_pref(\"network.proxy.type\", 1);\n"
- "user_pref(\"network.proxy.http\", \"127.0.0.1\");\n"
- "user_pref(\"network.proxy.http_port\", 18758);\n"
- "user_pref(\"network.proxy.ssl\", \"127.0.0.1\");\n"
- "user_pref(\"network.proxy.ssl_port\", 18758);\n"
- "user_pref(\"network.proxy.no_proxies_on\", \"localhost, 127.0.0.1, ::1\");\n"
- "user_pref(\"network.proxy.failover_direct\", false);\n"
- "user_pref(\"network.dns.disablePrefetch\", true);\n"
- "user_pref(\"network.dns.disablePrefetchFromHTTPS\", true);\n"
- "user_pref(\"network.trr.mode\", 5);\n"
- "user_pref(\"media.peerconnection.ice.proxy_only\", true);\n";
- NSString *out=[NSString stringWithFormat:@"%@\n%@\n%@%@\n",[s stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet],begin,prefs,end];
- NSString *bak=[path stringByAppendingString:@".before-residential-helper"];
- if([fm fileExistsAtPath:path]&&![fm fileExistsAtPath:bak]&&![fm copyItemAtPath:path toPath:bak error:&err]){[NSApp presentError:err];return NO;}
- if(![out writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&err]){[NSApp presentError:err];return NO;}
- return YES;
-}
 -(void)startBrowser:(NSButton*)sender {
- BOOL ff=sender.tag==2;
+ [self showPolicy];
+ BOOL enabled=independent.state==NSControlStateValueOn;
+ if(enabled&&(!saved||dirty)){binfo.stringValue=@"请先保存住宅代理配置。";return;}
+ BOOL ff=sender.tag==102;
  NSString *bid=ff?@"org.mozilla.firefox":@"com.google.Chrome";
  NSURL *app=[NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:bid];
  if(!app){binfo.stringValue=@"未找到浏览器，请确认已安装。";return;}
  if([NSRunningApplication runningApplicationsWithBundleIdentifier:bid].count){
-   binfo.stringValue=ff?@"请先用 ⌘Q 退出 Firefox，再点击配置并启动。":@"请先用 ⌘Q 退出 Chrome，再点击配置并启动。";return;
+   binfo.stringValue=ff?@"请先用 ⌘Q 退出 Firefox，再启动。":@"请先用 ⌘Q 退出 Chrome，再启动。";return;
  }
  NSWorkspaceOpenConfiguration *c=[NSWorkspaceOpenConfiguration configuration];
  if(ff){
@@ -174,11 +181,11 @@
    if(!profile||![self configureFirefox:profile]){binfo.stringValue=@"未写入 Firefox 配置，请检查目录和访问权限。";return;}
    c.arguments=@[@"-profile",profile];
  }else{
-   c.arguments=@[@"--proxy-server=http://127.0.0.1:18758",@"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",@"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",@"--restore-last-session"];
+   c.arguments=@[@"--disable-quic",@"--proxy-server=http://127.0.0.1:18758",@"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",@"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",@"--restore-last-session"];
  }
  [NSWorkspace.sharedWorkspace openApplicationAtURL:app configuration:c completionHandler:^(NSRunningApplication *running,NSError *err){
    dispatch_async(dispatch_get_main_queue(),^{
-    self->binfo.stringValue=err?@"启动失败，请检查应用权限。":ff?@"Firefox 已配置。代理设置保存在所选的用户目录。":@"Chrome 已按专用参数启动。完全退出后请从此处再次启动。";
+    self->binfo.stringValue=err?@"启动失败，请检查应用权限。":(!enabled&&ff)?@"已按原有设置启动，断网策略不生效。":ff?@"Firefox 已配置。代理设置保存在所选的用户目录。":@"Chrome 已按专用参数启动。完全退出后请从此处再次启动。";
    });
  }];
 }
@@ -187,17 +194,19 @@
    NSRect f=view.frame;f.origin.y+=213;view.frame=f;
  }
  NSBox *sep=[NSBox new];sep.boxType=NSBoxSeparator;sep.frame=NSMakeRect(28,215,458,1);[win.contentView addSubview:sep];
- [self label:@"浏览器代理" at:28 y:169 size:17];
- policy=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(226,165,264,32) pullsDown:NO];
- [policy addItemsWithTitles:@[@"Clash 离线 → 自动直连",@"Clash 离线 → 同步断网"]];
- policy.target=self;policy.action=@selector(policyChanged:);[policy setAccessibilityLabel:@"浏览器断网策略"];[win.contentView addSubview:policy];
- explain=[self label:@"" at:28 y:130 size:13];[self showPolicy];
+ [self label:@"浏览器独立代理" at:28 y:169 size:17];
+ independent=[[NSSwitch alloc]initWithFrame:NSMakeRect(165,165,50,30)];
+ independent.target=self;independent.action=@selector(policyChanged:);
+ [independent setAccessibilityLabel:@"浏览器独立代理"];[win.contentView addSubview:independent];
+ [self label:@"仅住宅出口 · 失败即断网" at:240 y:169 size:14];
+ explain=[self label:@"" at:28 y:130 size:13];
  for(int i=0;i<2;i++){
-   NSButton *button=[NSButton buttonWithTitle:i?@"配置并启动 Firefox":@"配置并启动 Chrome" target:self action:@selector(startBrowser:)];
-   button.frame=NSMakeRect(22+i*236,85,234,37);button.tag=i+1;[win.contentView addSubview:button];
+   NSButton *button=[NSButton buttonWithTitle:i?@"正常启动 Firefox":@"正常启动 Chrome" target:self action:@selector(startBrowser:)];
+   button.frame=NSMakeRect(22+i*236,85,234,37);button.tag=i+101;[win.contentView addSubview:button];
  }
- binfo=[self label:@"两款浏览器共用此策略。首次配置前请用 ⌘Q 退出对应浏览器。" at:28 y:48 size:12];
- [self label:@"Chrome 每次从这里启动。Firefox 配置会写入当前用户的 user.js。" at:28 y:23 size:12];
+ [self showPolicy];
+ binfo=[self label:@"首次接入请用 ⌘Q 退出浏览器后从这里启动。切开关无需重启。" at:28 y:48 size:12];
+ [self label:@"保持 Clash 规则模式。独立开关只管已接入的浏览器，不改变其他应用。" at:28 y:23 size:12];
 }
 -(void)applicationDidFinishLaunching:(NSNotification*)n {
  NSString *root=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/"];
@@ -222,6 +231,9 @@
  win=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,516,703) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:NO];
  win.title=@"住宅 IP 助手";win.releasedWhenClosed=NO;
  [self label:@"使用住宅 IP" at:28 y:438 size:20];
+ route=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(223,434,195,30) pullsDown:NO];
+ [route addItemsWithTitles:@[@"遵循 Clash 规则",@"全局代理"]];route.target=self;route.action=@selector(change:);
+ [route setAccessibilityLabel:@"住宅出口分流方式"];[win.contentView addSubview:route];
  toggle=[[NSSwitch alloc]initWithFrame:NSMakeRect(436,433,52,30)];toggle.target=self;toggle.action=@selector(change:);[toggle setAccessibilityLabel:@"使用住宅 IP"];[win.contentView addSubview:toggle];
  status=[self label:@"" at:28 y:405 size:14];
  NSBox *line=[NSBox new];line.boxType=NSBoxSeparator;line.frame=NSMakeRect(28,388,458,1);[win.contentView addSubview:line];
@@ -237,8 +249,8 @@
  reset.frame=NSMakeRect(259,89,110,34);[win.contentView addSubview:reset];
  NSButton *save=[NSButton buttonWithTitle:@"保存配置" target:self action:@selector(save:)];
  save.frame=NSMakeRect(374,89,117,34);save.keyEquivalent=@"\r";[win.contentView addSubview:save];
- [self label:@"规则模式沿用订阅分流，全局模式统一出口。住宅代理仅支持 TCP。" at:28 y:46 size:12];
- [self label:@"密码保存在当前用户的本地文件中。关闭窗口后，开关仍然有效。" at:28 y:22 size:12];
+ [self label:@"在 Clash 选节点，开启后保持规则模式。在此切换分流，住宅仅支持 TCP。" at:28 y:46 size:12];
+ [self label:@"切换订阅后后台会重新适配，确认状态前请暂停敏感访问。" at:28 y:22 size:12];
  [self addBrowserSettings];[self restore:nil];[self sync:@"read"];
  [NSTimer scheduledTimerWithTimeInterval:5 repeats:YES block:^(NSTimer*t){
     if((self->win.occlusionState&NSWindowOcclusionStateVisible)&&!self->busy)[self sync:@"read"];

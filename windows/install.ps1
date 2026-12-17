@@ -75,7 +75,7 @@ New-Item -ItemType Directory -Path $backup -Force | Out-Null
 Write-Host "备份位置 $backup"
 
 Copy-Item -Path $vergeScript -Destination (Join-Path $backup 'Script.js') -Force
-foreach ($f in @('control.py', 'switch.py', 'python.path')) {
+foreach ($f in @('control.py', 'browser_proxy.py', 'firefox_prefs.py', 'switch.py', 'python.path')) {
     $p = Join-Path $runtime $f
     if (Test-Path $p) {
         Copy-Item -Path $p -Destination (Join-Path $backup $f) -Force
@@ -85,7 +85,7 @@ foreach ($f in @('control.py', 'switch.py', 'python.path')) {
 $modeFile = Join-Path $runtime 'browser-mode'
 if (-not (Test-Path $modeFile)) {
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    [System.IO.File]::WriteAllText($modeFile, 'strict', $utf8NoBom)
+    [System.IO.File]::WriteAllText($modeFile, 'off', $utf8NoBom)
 }
 
 # Stop existing background switch.py processes
@@ -100,6 +100,8 @@ Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
 [System.IO.File]::WriteAllText((Join-Path $runtime 'python.path'), $pythonExe, (New-Object System.Text.UTF8Encoding($false)))
 # Copy runtime files & GUI
 Copy-Item -Path (Join-Path $repoRoot 'control.py') -Destination (Join-Path $runtime 'control.py') -Force
+Copy-Item -Path (Join-Path $repoRoot 'browser_proxy.py') -Destination (Join-Path $runtime 'browser_proxy.py') -Force
+Copy-Item -Path (Join-Path $repoRoot 'firefox_prefs.py') -Destination (Join-Path $runtime 'firefox_prefs.py') -Force
 Copy-Item -Path (Join-Path $repoRoot 'gateway.py') -Destination $switchPath -Force
 Copy-Item -Path $repoScript -Destination $vergeScript -Force
 $builtExe = Join-Path $repoRoot 'build\住宅 IP 助手.exe'
@@ -154,5 +156,5 @@ if ($DesktopShortcut) {
     Write-Host "已创建桌面快捷方式：$desktopLnk"
 }
 
-Write-Host '安装完成。请在 Clash Verge 中重新加载配置，使用规则或全局模式。'
+Write-Host '安装完成。请在 Clash Verge 中重新加载配置，保持规则模式。'
 Write-Host "可从开始菜单打开「住宅 IP 助手」，或直接运行：$installedExe"
