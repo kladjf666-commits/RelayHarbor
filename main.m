@@ -27,7 +27,95 @@ static NSArray<NSString*> *chromeArguments(void) {
           @"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",@"--restore-last-session"];
 }
 
+// Only pass Chromium switches to browsers with a known launch interface.
+// Launch Services can also list URL handlers that aren't full browsers.
+static NSString *const firefoxID=@"org.mozilla.firefox";
+static NSString *const chromeID=@"com.google.Chrome";
+static NSArray *chromiumIDs(void) {
+ return @[chromeID,@"com.microsoft.edgemac",@"com.brave.Browser",@"com.vivaldi.Vivaldi",
+          @"org.chromium.Chromium",@"com.google.chrome.for.testing",@"com.google.Chrome.beta",@"com.google.Chrome.canary",
+          @"com.microsoft.edgemac.Beta",@"com.microsoft.edgemac.Dev"];
+}
+static BOOL configurable(NSString *bid) {
+ return [bid isEqual:firefoxID] || [chromiumIDs() containsObject:bid];
+}
+static NSArray *modeKeys(void) {return @[@"gateway",@"direct",@"original"];}
+static NSString *browserMode(NSDictionary *choices,NSString *bid) {
+ if(!configurable(bid))return @"original";
+ NSString *choice=choices[bid];
+ if(choice)return [modeKeys() containsObject:choice]?choice:nil;
+ // Retain previous entry points. Other browsers require explicit opt-in.
+ return ([bid isEqual:chromeID]||[bid isEqual:firefoxID])?@"gateway":@"original";
+}
+static NSArray *launchFlags(NSString *mode) {
+ if([mode isEqual:@"gateway"])return chromeArguments();
+ if([mode isEqual:@"direct"])return @[@"--no-proxy-server"];
+ if([mode isEqual:@"original"])return @[];
+ return nil;
+}
+static NSDictionary *readChoices(NSString *path) {
+ if(![NSFileManager.defaultManager fileExistsAtPath:path])return @{};
+ NSData *data=[NSData dataWithContentsOfFile:path];
+ NSDictionary *choices=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]:nil;
+ if(![choices isKindOfClass:NSDictionary.class])return nil;
+ for(NSString *bid in choices)if(![modeKeys() containsObject:choices[bid]])return nil;
+ return choices;
+}
+static BOOL saveChoice(NSString *path,NSString *bid,NSString *choice) {
+ if(!configurable(bid)||![modeKeys() containsObject:choice])return NO;
+ NSMutableDictionary *choices=[readChoices(path) mutableCopy];
+ if(!choices)return NO;
+ choices[bid]=choice;
+ NSData *data=[NSJSONSerialization dataWithJSONObject:choices options:0 error:nil];
+ return [data writeToFile:path options:NSDataWritingAtomic error:nil];
+}
+
+// Keep the user's profile selection independent of both proxy mode and
+// firefox-managed.json (the latter is cleared when restoring preferences).
+static NSNumber *profileIdentity(NSString *folder) {
+ if(![folder isKindOfClass:NSString.class]||!folder.isAbsolutePath)return nil;
+ struct stat dir,prefs;
+ NSString *file=[folder stringByAppendingPathComponent:@"prefs.js"];
+ if(lstat(folder.fileSystemRepresentation,&dir)||!S_ISDIR(dir.st_mode)||
+    lstat(file.fileSystemRepresentation,&prefs)||!S_ISREG(prefs.st_mode))return nil;
+ // The Python helper performs the actual read/write. A separate process's
+ // access(R_OK) cannot establish its macOS privacy authorization.
+ return @(dir.st_ino);
+}
+static BOOL rememberProfile(NSString *path,NSString *folder) {
+ NSNumber *identity=profileIdentity(folder);
+ if(!identity)return NO;
+ NSURL *url=[NSURL fileURLWithPath:folder isDirectory:YES];
+ NSData *bookmark=[url bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:nil];
+ NSMutableDictionary *selection=[@{@"folder":folder,@"identity":identity} mutableCopy];
+ if(bookmark)selection[@"bookmark"]=bookmark;
+ NSData *data=[NSPropertyListSerialization dataWithPropertyList:selection format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+ return [data writeToFile:path options:NSDataWritingAtomic error:nil];
+}
+static NSString *rememberedProfile(NSString *path) {
+ NSDictionary *selection=[NSDictionary dictionaryWithContentsOfFile:path];
+ NSString *folder=selection[@"folder"];
+ NSNumber *identity=selection[@"identity"];
+ if(![identity isKindOfClass:NSNumber.class]||![folder isKindOfClass:NSString.class])return nil;
+ NSData *bookmark=selection[@"bookmark"];
+ if([bookmark isKindOfClass:NSData.class]){
+    NSURL *resolved=[NSURL URLByResolvingBookmarkData:bookmark
+        options:NSURLBookmarkResolutionWithoutUI|NSURLBookmarkResolutionWithoutMounting
+        relativeToURL:nil bookmarkDataIsStale:NULL error:nil];
+    if(resolved && ![resolved.path.stringByResolvingSymlinksInPath isEqual:folder.stringByResolvingSymlinksInPath])return nil;
+ }
+ // Never apply a saved route to a replacement folder at the old path.
+ return [identity isEqual:profileIdentity(folder)]?folder:nil;
+}
+
+@interface BrowserRows:NSView
+@end
+@implementation BrowserRows
+-(BOOL)isFlipped{return YES;}
+@end
+
 @interface Panel:NSObject<NSApplicationDelegate,NSTextFieldDelegate>{
+ NSScrollView *browserList; NSMutableSet *starting; NSTextField *browserCount;
  NSString *policyPath; NSTextField *explain,*binfo;
  NSWindow *win; NSSwitch *toggle,*independent; NSPopUpButton *kind,*route;
  NSString *front,*queuedAction;
@@ -167,9 +255,9 @@ static NSArray<NSString*> *chromeArguments(void) {
  if(migrating)message=@"旧版中转仍在使用。请重载 Clash 本地配置后再开启新版。";
  else if(!knownPolicy)message=@"策略文件缺失或无效，浏览器请求将被阻断。";
  else if(!ready)message=[service isEqual:@"conflict"]?@"18758 端口被占用，无法接入。请暂停浏览器访问。":@"浏览器后台未就绪，无法确认接入。请检查后台服务。";
- else if(!enabled)message=@"独立代理已关闭。已接入的浏览器跟随 Clash，可能直连。";
+ else if(!enabled)message=@"独立代理已关 · 独立项跟随 Clash，本地直连不受影响。";
  else if(!available)message=@"等待住宅入口，接入的请求核验失败时会被阻断。";
- else message=@"本机入口已监听。仅接入的请求逐条核验，未确认当前窗口。";
+ else message=@"独立项仅走住宅 · 入口已监听，核验失败即断网。未确认窗口。";
  explain.stringValue=message;explain.toolTip=message;
  explain.textColor=(!knownPolicy||!ready||(enabled&&!available))?NSColor.systemOrangeColor:NSColor.secondaryLabelColor;
 }
@@ -180,17 +268,13 @@ static NSArray<NSString*> *chromeArguments(void) {
  knownPolicy=enabled||[@[@"off",@"strict",@"auto"] containsObject:v?:@""];
  independent.state=enabled?NSControlStateValueOn:NSControlStateValueOff;
  [self updateBrowserStatus];
-
- for(NSView *view in win.contentView.subviews){
-  if(![view isKindOfClass:NSButton.class]||view.tag<101||view.tag>102)continue;
-  ((NSButton*)view).title=view.tag==102?(enabled?@"独立启动 Firefox":@"正常启动 Firefox"):@"接入 Chrome";
- }
 }
--(BOOL)configureFirefox:(NSString*)profile {
- NSString *script=[[policyPath stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"firefox_prefs.py"];
+-(BOOL)configureFirefox:(NSString*)profile action:(NSString*)action {
+ NSString *script=[NSBundle.mainBundle pathForResource:@"firefox_prefs" ofType:@"py"];
+ if(!script)return NO;
  NSTask *task=[NSTask new];task.executableURL=[NSURL fileURLWithPath:@"/usr/bin/python3"];
- NSString *action=independent.state==NSControlStateValueOn?@"on":@"off";
- task.arguments=profile?@[@"-I",script,action,profile]:@[@"-I",script,@"restore"];
+ task.arguments=@[@"-I",@"-B",script,@"--mac",action,profile];
+ task.standardError=NSFileHandle.fileHandleWithNullDevice;
  if(![task launchAndReturnError:nil])return NO;
  [task waitUntilExit];return task.terminationStatus==0;
 }
@@ -202,55 +286,221 @@ static NSArray<NSString*> *chromeArguments(void) {
  [value writeToFile:policyPath atomically:YES encoding:NSUTF8StringEncoding error:&err];
  [self showPolicy];
  binfo.stringValue=err?@"策略保存失败，已恢复上次设置。":enabled?@"已申请独立代理。请确认浏览器从此处接入，并等待入口就绪。":@"已关闭独立代理，请刷新已接入的页面。";
- if(!err&&!enabled&&![NSRunningApplication runningApplicationsWithBundleIdentifier:@"org.mozilla.firefox"].count&&![self configureFirefox:nil])
-  binfo.stringValue=@"请彻底退出 Firefox，再点击正常启动以恢复原配置。";
+}
+-(NSString*)profileRecord {
+ return [policyPath.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"mac-firefox-profile.plist"];
+}
+-(NSString*)firefoxBase {
+ return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Firefox"];
+}
+-(NSString*)chooseFirefoxProfile {
+ NSOpenPanel *chooser=[NSOpenPanel openPanel];chooser.canChooseFiles=NO;chooser.canChooseDirectories=YES;
+ chooser.allowsMultipleSelection=NO;chooser.prompt=@"记住此目录";
+ chooser.message=@"请选择含 prefs.js 的 Firefox 用户目录。助手会记住它，下次启动时自动使用。";
+ chooser.directoryURL=[NSURL fileURLWithPath:[self.firefoxBase stringByAppendingPathComponent:@"Profiles"] isDirectory:YES];
+ if([chooser runModal]!=NSModalResponseOK)return nil;
+ NSString *selected=chooser.URL.path;
+ if(!profileIdentity(selected)){
+    binfo.stringValue=@"未找到 prefs.js。请在 Profiles 内选择具体用户目录。";return nil;
+ }
+ return selected;
+}
+-(void)changeFirefoxProfile:(id)sender {
+ if([starting containsObject:firefoxID])return;
+ NSString *profile=[self chooseFirefoxProfile];
+ if(!profile)return;
+ if(!rememberProfile(self.profileRecord,profile)){
+    binfo.stringValue=@"保存目录失败，已保留原选择。";return;
+ }
+ [self reloadBrowsers:nil];
+ binfo.stringValue=[@"已记住，下次从助手启动 Firefox 时使用 " stringByAppendingString:profile.lastPathComponent];
 }
 -(NSString*)firefoxProfile {
  NSFileManager *fm=NSFileManager.defaultManager;
- NSString *base=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Firefox"];
+ if([fm fileExistsAtPath:self.profileRecord]){
+    // An invalidated explicit choice must not silently select another profile.
+    return rememberedProfile(self.profileRecord)?:[self chooseFirefoxProfile];
+ }
+ // Migrate an unambiguous profile from a previous version.
+ NSString *track=[policyPath.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"firefox-managed.json"];
+ if([fm fileExistsAtPath:track]){
+    NSData *data=[NSData dataWithContentsOfFile:track];
+    NSDictionary *old=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]:nil;
+    if(![old isKindOfClass:NSDictionary.class]||old.count>1)return [self chooseFirefoxProfile];
+    if(old.count==1){
+       NSString *folder=old.allKeys.firstObject;
+       return profileIdentity(folder)?folder:[self chooseFirefoxProfile];
+    }
+ }
+ NSString *base=self.firefoxBase;
  NSString *ini=[NSString stringWithContentsOfFile:[base stringByAppendingPathComponent:@"installs.ini"] encoding:NSUTF8StringEncoding error:nil];
  NSMutableSet *found=[NSMutableSet set];
  for(NSString *s in [ini componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]){
     if(![s hasPrefix:@"Default="])continue;
     NSString *p=[s substringFromIndex:8];
+    if(!p.length)continue;
     if(!p.isAbsolutePath)p=[base stringByAppendingPathComponent:p];
-    if([fm fileExistsAtPath:[p stringByAppendingPathComponent:@"prefs.js"]])[found addObject:p];
+    if(profileIdentity(p))[found addObject:p];
  }
- if(found.count==1)return found.anyObject;
- NSOpenPanel *chooser=[NSOpenPanel openPanel];chooser.canChooseFiles=NO;chooser.canChooseDirectories=YES;
- chooser.allowsMultipleSelection=NO;chooser.prompt=@"配置此用户目录";
- chooser.message=@"请选择 Firefox 当前配置目录（含 prefs.js，一般以 .default-release 结尾）。";
- chooser.directoryURL=[NSURL fileURLWithPath:[base stringByAppendingPathComponent:@"Profiles"] isDirectory:YES];
- if([chooser runModal]!=NSModalResponseOK)return nil;
- NSString *selected=chooser.URL.path;
- if(![fm fileExistsAtPath:[selected stringByAppendingPathComponent:@"prefs.js"]])return nil;
- return selected;
+ return found.count==1?found.anyObject:[self chooseFirefoxProfile];
+}
+-(NSString*)choicesPath {
+ return [policyPath.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"mac-browser-modes.json"];
+}
+-(NSArray<NSDictionary*>*)installedBrowsers {
+ NSWorkspace *ws=NSWorkspace.sharedWorkspace;
+ NSMutableOrderedSet *ids=[NSMutableOrderedSet orderedSetWithObjects:chromeID,firefoxID,nil];
+ [ids addObjectsFromArray:chromiumIDs()];
+ [ids addObject:@"com.apple.Safari"];
+ if(@available(macOS 12.0,*)){
+    // Local Launch Services lookup only. No URL is opened.
+    for(NSURL *url in [ws URLsForApplicationsToOpenURL:[NSURL URLWithString:@"https://example.invalid/"]]){
+       NSString *bid=[NSBundle bundleWithURL:url].bundleIdentifier;
+       if(bid.length)[ids addObject:bid];
+    }
+ }
+ NSMutableArray *result=[NSMutableArray array];
+ for(NSString *bid in ids){
+    NSURL *url=[ws URLForApplicationWithBundleIdentifier:bid];
+    if(!url || ![[NSBundle bundleWithURL:url].bundleIdentifier isEqual:bid])continue;
+    NSString *name=url.lastPathComponent.stringByDeletingPathExtension;
+    [result addObject:@{@"id":bid,@"name":name,@"url":url}];
+ }
+ return result;
+}
+-(void)browserChanged:(NSPopUpButton*)menu {
+ NSString *bid=menu.identifier;
+ if(menu.indexOfSelectedItem<0||menu.indexOfSelectedItem>=(NSInteger)modeKeys().count)return;
+ NSString *key=modeKeys()[menu.indexOfSelectedItem];
+ if(![starting containsObject:bid]&&saveChoice(self.choicesPath,bid,key)){
+    if([bid isEqual:firefoxID]&&[key isEqual:@"direct"]){
+       binfo.stringValue=@"从此处重启后直连并跟随系统 DNS，网站可能看到本地 IP。";
+       return;
+    }
+    binfo.stringValue=[key isEqual:@"direct"]?@"已保存。重新启动后直连，网站可能看到本地公网 IP。":@"已保存。请用 ⌘Q 退出该浏览器，再点该行的「启动」。";
+    return;
+ }
+ binfo.stringValue=@"保存失败，未切换。请检查设置文件或等待浏览器启动。";
+ [self reloadBrowsers:nil];
+}
+-(void)reloadBrowsers:(id)sender {
+ NSArray *apps=[self installedBrowsers];
+ browserCount.stringValue=[NSString stringWithFormat:apps.count>3?@"共 %lu 个 · 可滚动查看":@"共 %lu 个浏览器",(unsigned long)apps.count];
+ NSDictionary *choices=readChoices(self.choicesPath);
+ CGFloat width=browserList.contentSize.width;
+ BrowserRows *rows=[[BrowserRows alloc]initWithFrame:NSMakeRect(0,0,width,MAX(1,apps.count)*34)];
+ NSInteger i=0;
+ for(NSDictionary *app in apps){
+    NSString *bid=app[@"id"],*name=app[@"name"];
+    BOOL supported=configurable(bid);
+    CGFloat y=i++*34;
+    NSImageView *icon=[[NSImageView alloc]initWithFrame:NSMakeRect(2,y+5,24,24)];
+    icon.imageScaling=NSImageScaleProportionallyUpOrDown;
+    icon.image=[NSWorkspace.sharedWorkspace iconForFile:[app[@"url"] path]];
+    [rows addSubview:icon];
+    NSTextField *label=[NSTextField labelWithString:name];
+    label.frame=NSMakeRect(34,y+6,width-288,22);
+    label.font=[NSFont systemFontOfSize:14 weight:NSFontWeightMedium];
+    label.cell.usesSingleLineMode=YES;label.lineBreakMode=NSLineBreakByTruncatingTail;
+    label.toolTip=[app[@"url"] path];
+    [rows addSubview:label];
+    if([bid isEqual:firefoxID]){
+       label.frame=NSMakeRect(34,y+6,width-368,22);
+       NSButton *change=[NSButton buttonWithTitle:@"换目录" target:self action:@selector(changeFirefoxProfile:)];
+       change.frame=NSMakeRect(width-332,y+1,77,31);
+       change.enabled=![starting containsObject:bid];
+       [change setAccessibilityLabel:@"更换 Firefox 配置目录"];
+       change.toolTip=@"更换下次启动使用的 Firefox 配置目录，不改动当前窗口。";
+       [rows addSubview:change];
+    }
+    if(!supported){
+       NSTextField *unavailable=[NSTextField labelWithString:@"仅原有设置 · 暂不支持单独配置"];
+       unavailable.textColor=NSColor.secondaryLabelColor;
+       unavailable.frame=NSMakeRect(width-247,y+6,245,22);
+       [rows addSubview:unavailable];continue;
+    }
+    NSPopUpButton *menu=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(width-252,y+2,156,29) pullsDown:NO];
+    [menu addItemsWithTitles:@[@"独立代理",@"本地直连",@"原有设置"]];
+    menu.identifier=bid;
+    menu.toolTip=@"独立代理受上方开关控制，关闭时跟随 Clash。本地直连忽略浏览器代理。原有设置保留浏览器自己的联网方式。";
+    if([bid isEqual:firefoxID])
+       menu.toolTip=@"本地直连会关闭 Firefox 代理和独立加密 DNS，改用系统 DNS。选择原有设置后再从助手启动，可恢复之前的配置。";
+    [menu setAccessibilityLabel:[name stringByAppendingString:@" 联网方式"]];
+    menu.target=self;menu.action=@selector(browserChanged:);
+    if(choices)[menu selectItemAtIndex:[modeKeys() indexOfObject:browserMode(choices,bid)]];
+    else [menu selectItemAtIndex:-1];
+    menu.enabled=choices!=nil&&![starting containsObject:bid];
+    [rows addSubview:menu];
+    NSButton *launch=[NSButton buttonWithTitle:@"启动" target:self action:@selector(startBrowser:)];
+    launch.frame=NSMakeRect(width-88,y,85,33);launch.identifier=bid;
+    launch.enabled=menu.enabled;
+    [launch setAccessibilityLabel:[@"启动 " stringByAppendingString:name]];
+    [rows addSubview:launch];
+ }
+ if(!apps.count){
+    NSTextField *empty=[NSTextField labelWithString:@"未找到浏览器，请安装后刷新列表。"];
+    empty.frame=NSMakeRect(6,6,width-12,22);[rows addSubview:empty];
+ }
+ browserList.documentView=rows;
+ [rows scrollPoint:NSZeroPoint];
+ if(!choices)binfo.stringValue=@"浏览器设置文件无法读取。已暂停启动，未覆盖原文件。";
+ else if(sender)binfo.stringValue=@"列表已刷新。更换联网方式后请退出浏览器，再从这里启动。";
+}
+-(NSString*)launchError:(NSString*)mode {
+ if(![modeKeys() containsObject:mode?:@""])return @"请先核对联网方式。";
+ if(![mode isEqual:@"gateway"])return nil;
+ if(!knownPolicy || ![gatewayStatus(policyPath.stringByDeletingLastPathComponent) isEqual:@"ready"])
+    return @"独立代理入口不可用，未启动浏览器。";
+ if(independent.state==NSControlStateValueOn&&(!saved||dirty))return @"请先保存住宅代理配置。";
+ return nil;
 }
 -(void)startBrowser:(NSButton*)sender {
+ NSString *bid=sender.identifier;
+ if(!configurable(bid)||[starting containsObject:bid])return;
  [self showPolicy];
- BOOL enabled=independent.state==NSControlStateValueOn;
- if(enabled&&(!saved||dirty)){binfo.stringValue=@"请先保存住宅代理配置。";return;}
- BOOL ff=sender.tag==102;
- NSString *bid=ff?@"org.mozilla.firefox":@"com.google.Chrome";
- if(!knownPolicy||((enabled||!ff)&&![gatewayStatus(policyPath.stringByDeletingLastPathComponent) isEqual:@"ready"])){
-   binfo.stringValue=@"本机入口不可用，未启动浏览器。";return;
+ NSDictionary *choices=readChoices(self.choicesPath);
+ NSString *mode=choices?browserMode(choices,bid):nil;
+ NSPopUpButton *menu=nil;
+ for(NSView *view in browserList.documentView.subviews){
+    if([view isKindOfClass:NSPopUpButton.class]&&[view.identifier isEqual:bid])menu=(NSPopUpButton*)view;
  }
+ if(!mode||!menu||menu.indexOfSelectedItem!=(NSInteger)[modeKeys() indexOfObject:mode]){
+    [self reloadBrowsers:nil];binfo.stringValue=@"联网设置有变化，请核对后再启动。";return;
+ }
+ BOOL gateway=[mode isEqual:@"gateway"],ff=[bid isEqual:firefoxID];
+ NSString *reason=[self launchError:mode];
+ if(reason){binfo.stringValue=reason;return;}
  NSURL *app=[NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:bid];
- if(!app){binfo.stringValue=@"未找到浏览器，请确认已安装。";return;}
+ if(!app||![[NSBundle bundleWithURL:app].bundleIdentifier isEqual:bid]){
+    binfo.stringValue=@"未找到原浏览器，请刷新列表。";return;
+ }
  if([NSRunningApplication runningApplicationsWithBundleIdentifier:bid].count){
-   binfo.stringValue=ff?@"请先用 ⌘Q 退出 Firefox，再启动。":@"请先用 ⌘Q 退出 Chrome，再启动。";return;
+    binfo.stringValue=@"该浏览器正在运行。请保存工作，用 ⌘Q 退出后再启动。";return;
  }
  NSWorkspaceOpenConfiguration *c=[NSWorkspaceOpenConfiguration configuration];
+ BOOL profileSaved=YES;
  if(ff){
    NSString *profile=[self firefoxProfile];
-   if(!profile||![self configureFirefox:profile]){binfo.stringValue=@"未写入 Firefox 配置，请检查目录和访问权限。";return;}
+   if(!profile)return;
+   if([NSRunningApplication runningApplicationsWithBundleIdentifier:bid].count||
+      ![self configureFirefox:profile action:gateway?@"on":[mode isEqual:@"direct"]?@"direct":@"off"]){
+      binfo.stringValue=@"Firefox 配置未完成。请确认已退出，点「换目录」重新授权。";return;
+   }
+   if(![rememberedProfile(self.profileRecord) isEqual:profile])
+      profileSaved=rememberProfile(self.profileRecord,profile);
    c.arguments=@[@"-profile",profile];
- }else{
-   c.arguments=chromeArguments();
- }
+ }else c.arguments=launchFlags(mode);
+ [starting addObject:bid];sender.enabled=NO;menu.enabled=NO;
+ binfo.stringValue=@"正在请求启动浏览器…";
  [NSWorkspace.sharedWorkspace openApplicationAtURL:app configuration:c completionHandler:^(NSRunningApplication *running,NSError *err){
    dispatch_async(dispatch_get_main_queue(),^{
-    self->binfo.stringValue=err?@"启动失败，请检查应用权限。":(!enabled&&ff)?@"已按原有设置启动，断网策略不生效。":ff?@"Firefox 已配置。代理设置保存在所选的用户目录。":@"已请求启动 Chrome，请在 chrome://version 核对代理参数。";
+    [self->starting removeObject:bid];[self reloadBrowsers:nil];
+    if(err||!running)self->binfo.stringValue=ff?@"启动失败。Firefox 配置已写入，可选原有设置后再启动。":@"启动失败，请检查应用权限。";
+    else if(!profileSaved)self->binfo.stringValue=@"已请求启动 Firefox，但目录保存失败，下次可能需要重新选择。";
+    else if(ff&&[mode isEqual:@"direct"])self->binfo.stringValue=@"已配置 Firefox 直连和系统 DNS。VPN 或 TUN 仍可能接管。";
+    else if([mode isEqual:@"direct"])self->binfo.stringValue=@"已请求本地直连，未验证出口。系统 VPN 或 TUN 仍可接管。";
+    else if(!gateway)self->binfo.stringValue=@"已按原有设置请求启动，仍可能使用系统或浏览器自身的代理。";
+    else self->binfo.stringValue=@"已请求接入。请核对代理参数，关闭独立开关后跟随 Clash。";
    });
  }];
 }
@@ -259,19 +509,22 @@ static NSArray<NSString*> *chromeArguments(void) {
    NSRect f=view.frame;f.origin.y+=213;view.frame=f;
  }
  NSBox *sep=[NSBox new];sep.boxType=NSBoxSeparator;sep.frame=NSMakeRect(28,215,458,1);[win.contentView addSubview:sep];
- [self label:@"浏览器独立代理" at:28 y:169 size:17];
- independent=[[NSSwitch alloc]initWithFrame:NSMakeRect(165,165,50,30)];
+ [self label:@"浏览器独立代理" at:28 y:179 size:17];
+ independent=[[NSSwitch alloc]initWithFrame:NSMakeRect(165,175,50,30)];
  independent.target=self;independent.action=@selector(policyChanged:);
  [independent setAccessibilityLabel:@"浏览器独立代理"];[win.contentView addSubview:independent];
- [self label:@"仅住宅出口 · 失败即断网" at:240 y:169 size:14];
- explain=[self label:@"" at:28 y:130 size:13];
- for(int i=0;i<2;i++){
-   NSButton *button=[NSButton buttonWithTitle:i?@"正常启动 Firefox":@"正常启动 Chrome" target:self action:@selector(startBrowser:)];
-   button.frame=NSMakeRect(22+i*236,85,234,37);button.tag=i+101;[win.contentView addSubview:button];
- }
- [self showPolicy];
- binfo=[self label:@"首次接入请用 ⌘Q 退出浏览器后从这里启动。切开关无需重启。" at:28 y:48 size:12];
- [self label:@"保持 Clash 规则模式。独立开关只管已接入的浏览器，不改变其他应用。" at:28 y:23 size:12];
+ browserCount=[self label:@"" at:230 y:178 size:13];
+ NSButton *refresh=[NSButton buttonWithTitle:@"刷新列表" target:self action:@selector(reloadBrowsers:)];
+ refresh.frame=NSMakeRect(396,175,95,32);[win.contentView addSubview:refresh];
+ explain=[self label:@"" at:28 y:153 size:13];
+ starting=[NSMutableSet set];
+ browserList=[[NSScrollView alloc]initWithFrame:NSMakeRect(28,54,460,102)];
+ browserList.drawsBackground=NO;browserList.hasVerticalScroller=YES;
+ browserList.autohidesScrollers=YES;browserList.scrollerStyle=NSScrollerStyleOverlay;
+ [win.contentView addSubview:browserList];
+ binfo=[self label:@"选择后自动保存。请用 ⌘Q 退出对应浏览器，再从这里启动。" at:28 y:27 size:12];
+ [self label:@"直连使用本地网络，仍可能受 TUN 或 VPN 影响。Firefox 会记住设置。" at:28 y:5 size:12];
+ [self showPolicy];[self reloadBrowsers:nil];
 }
 -(void)applicationDidFinishLaunching:(NSNotification*)n {
  NSString *root=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/"];
@@ -295,7 +548,7 @@ static NSArray<NSString*> *chromeArguments(void) {
  [e addItemWithTitle:@"全选" action:@selector(selectAll:) keyEquivalent:@"a"];NSApp.mainMenu=bar;
  [self buildWindow];
  [self sync:@"read"];
- [NSTimer scheduledTimerWithTimeInterval:5 repeats:YES block:^(NSTimer*t){
+ [NSTimer scheduledTimerWithTimeInterval:5 repeats:YES block:^(NSTimer* __unused t){
     if((self->win.occlusionState&NSWindowOcclusionStateVisible)&&!self->busy)[self sync:@"read"];
  }];
  [win center];[win makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];

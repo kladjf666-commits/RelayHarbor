@@ -8,6 +8,9 @@ import tempfile
 
 BEGIN = '// BEGIN ResidentialHelper managed proxy'
 END = '// END ResidentialHelper managed proxy'
+# Explicitly opt out of Firefox DoH. Mode 0 allows automatic DoH rollout.
+SYSTEM_DNS = {'network.trr.mode': 5}
+DIRECT_PREFS = {'network.proxy.type': 0, **SYSTEM_DNS}
 PREFS = {
     'network.proxy.type': 1,
     'network.proxy.http': '127.0.0.1',
@@ -18,7 +21,7 @@ PREFS = {
     'network.proxy.failover_direct': False,
     'network.dns.disablePrefetch': True,
     'network.dns.disablePrefetchFromHTTPS': True,
-    'network.trr.mode': 5,
+    **SYSTEM_DNS,
     'media.peerconnection.ice.proxy_only': True,
     'network.http.http3.enable': False,
 }
@@ -54,7 +57,10 @@ def render(prefs):
     return ''.join(f'user_pref("{k}", {json.dumps(v)});\n' for k,v in prefs.items())
 
 
-def configure(folder, enabled):
+def configure(folder, enabled, *, direct=False):
+    if direct and not enabled:
+        raise ValueError('direct requires a managed profile')
+    target = DIRECT_PREFS if direct else PREFS
     folder = Path(folder).resolve()
     prefs, user = folder/'prefs.js', folder/'user.js'
     if not prefs.is_file() or prefs.is_symlink() or user.is_symlink():
@@ -82,10 +88,9 @@ def configure(folder, enabled):
             # marker-owned values instead of treating them as user settings.
             tracked[key] = {k:v for k,v in values(original).items() if old.get(k)!=v}
             write(TRACK, json.dumps(tracked))
-        if clean and not clean.endswith('\n'):
-            clean+='\n'
-        write(user, clean+BEGIN+'\n'+render(PREFS)+END+'\n')
-    else:
+    # Firefox copies user.js values to prefs.js at shutdown. Undo the old
+    # block before switching modes, including when the next launch fails.
+    if not enabled or (marker and old != target):
         saved = tracked.get(key, {})
         managed = old if marker else PREFS
         keep = []
@@ -98,6 +103,11 @@ def configure(folder, enabled):
                 keep.append(render({match[1]:saved[match[1]]}))
         if ''.join(keep)!=original:
             write(prefs, ''.join(keep))
+    if enabled:
+        if clean and not clean.endswith('\n'):
+            clean+='\n'
+        write(user, clean+BEGIN+'\n'+render(target)+END+'\n')
+    else:
         if marker:
             write(user, clean)
         if key in tracked:
@@ -106,11 +116,16 @@ def configure(folder, enabled):
 
 
 if __name__=='__main__':
+    # The signed Mac app bundles this script. Keep snapshots in the same
+    # private directory as older installations, never inside the app bundle.
+    if sys.platform == 'darwin' and sys.argv[1:2] == ['--mac']:
+        TRACK = Path.home()/'Library/Application Support/Firefox Oregon Relay/browser-switch/firefox-managed.json'
+        del sys.argv[1]
     if sys.argv[1:] == ['restore']:
         for directory in json.loads(TRACK.read_bytes()) if TRACK.exists() else []:
             if (Path(directory)/'prefs.js').is_file():
                 configure(directory, False)
-    elif len(sys.argv)==3 and sys.argv[1] in ('on','off'):
-        configure(sys.argv[2], sys.argv[1]=='on')
+    elif len(sys.argv)==3 and sys.argv[1] in ('on','off','direct'):
+        configure(sys.argv[2], sys.argv[1]!='off', direct=sys.argv[1]=='direct')
     else:
         raise SystemExit(2)

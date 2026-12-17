@@ -12,12 +12,12 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIconFile</key><string>RelayHarbor.icns</string>
 <key>CFBundleName</key><string>住宅 IP 助手</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleVersion</key><string>4</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
 clang -fobjc-arc -fblocks -framework Cocoa main.m -o "$app/Contents/MacOS/ClashPanel"
 mkdir -p "$app/Contents/Resources"
-cp control.py "$app/Contents/Resources/"
+cp control.py firefox_prefs.py "$app/Contents/Resources/"
 cp assets/RelayHarbor.icns "$app/Contents/Resources/"
 codesign --force -s - "$app"

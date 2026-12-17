@@ -1,23 +1,35 @@
 # RelayHarbor · Windows 端同步清单
 
-以 `d042f86` 为对照基线。先核对 Windows 工作区的提交和未提交改动，保留已有工作。下文描述的是仓库源码差异，实际安装目录可能仍是旧版。可以对照 [安装脚本](install.ps1) 逐个比较脚本哈希。仓库里的 `gateway.py` 在安装后名为 `switch.py`。
+请先检查本地更改，拉取 GitHub `main` 最新代码。工作区干净且可快进时使用 `git pull --ff-only origin main`。若本地另有工作，保留并协调合并。以已完成的 Windows 提交 `cba705f` 为基线，对齐 [Mac 构建 4](../Handoff.md) 的浏览器功能。请在 Windows 端实现、离线测试并更新 [Windows 说明](README.md)。
 
-## 保留现有转发逻辑
+## 本次要同步的功能
 
-Clash 保持规则模式，前置节点由用户选择。助手顶部的全局代理是助手自己的分流选项。请保留 Windows 的 Edge 支持、命名管道和现有启动方式。macOS 专用的 Unix 套接字、LaunchAgent 和旧版进程交接逻辑无需移植。
+### 列表与按浏览器保存
 
-两端安装时都使用仓库根目录的 `control.py`、`gateway.py`、`browser_proxy.py` 和 `firefox_prefs.py`。入口轮换、快速切换时清理旧连接，以及旧核验失败时保留新连接，已经在共享代码实现。不要在 C# 中再实现一套路由。独立代理的预期行为见[开关组合](../README.md#开关组合)。
+在 [MainForm.cs](MainForm.cs) 将固定启动按钮改为可刷新的浏览器列表，至少覆盖 Chrome、Edge、Firefox。复用 `FindBrowserExecutable`，按稳定的应用标识区分渠道和浏览器，去重。只给已适配浏览器提供操作。新增浏览器默认保留原设置，升级时保留旧版用户的接入意图。参考 [main.m](../main.m) 的 `installedBrowsers`、`browserMode`、`reloadBrowsers:` 和 `startBrowser:`。
 
-## 优先处理 Windows 的入口状态和启动条件
+每行有联网方式和启动按钮。按浏览器在用户运行目录原子保存，读取失败时提示并阻止误启动。写入失败回显上次选择。提示选择在下次通过助手启动时生效。浏览器已运行时先提示用户完全退出，不能静默结束进程。保留 Windows 自身的进程检查和命名管道。
 
-1. 在 [gateway.py](../gateway.py) 的 `listener_state` 和 `browser_listener` 增加 Windows 分支。现版仅 macOS 发布监听状态，Windows 绑定失败会直接返回。Windows 需要区分本助手成功监听、端口被占用、后台离线。可用当前用户范围的进程间锁与状态记录。只在绑定成功后发布就绪，退出或崩溃后旧记录必须失效。启动失败的第二个实例不能覆盖第一个实例的状态。保留订阅观察任务。不要仅凭端口可连接、文件存在或旧 PID 判定入口归属，不向未知监听者发送请求。
-2. 在 [MainForm.cs](MainForm.cs) 的 `ShowPolicy`、`UpdateBrowserStatus`、`OnPolicyChanged`、`StartBrowser` 中分别显示策略、入口状态和住宅路由状态。与 [main.m](../main.m) 对齐。后台未就绪、端口冲突或策略无效时，在关闭任何进程、写 Firefox 偏好或启动前拦截依赖入口的操作。Chrome、Edge 接入始终需要入口，Firefox 独立启动才需要入口。策略有效且独立关闭时允许正常启动 Firefox。无效策略应清楚提示阻断。旧值 `auto`、`strict` 按共享后台兼容逻辑处理。
-3. 写入策略只表示已申请，启动进程只表示已请求启动。界面不要断言当前窗口已受保护。区分入口监听成功、单条连接核验成功和真实公网出口。不要为了显示状态发起公网探测。
+| 每行选择 | Chromium 系 | Firefox 脚本动作 | 启动条件 |
+| --- | --- | --- | --- |
+| 独立代理 `gateway` | 保留现有 18758 代理及 DNS、QUIC、WebRTC 限制 | `on` | 策略有效且入口就绪。开启保护时检查已保存的住宅配置 |
+| 本地直连 `direct` | 仅传 `--no-proxy-server`，去掉代理、强制解析失败等独立参数 | `direct` | 不依赖助手入口、住宅凭据或独立开关 |
+| 原有设置 `original` | 不附加网络参数 | `off` | 按原设置启动，不依赖助手入口 |
 
-## 同步切换与保存
+修改 `CheckLaunch` 和 `StartBrowser`，让启动条件取决于行内选择。不要把无效或变更中的独立策略静默降级到直连。仅已接入的独立项随下方开关热切换，开时走住宅并逐连接核验，关时交回 Clash。直连不按国家过滤，不修改系统 DNS、系统代理或 TUN，实际流量仍可能被 VPN 或 TUN 接管。
 
-- `SyncState` 忙时合并为一个待处理操作，保留用户最后一次明确选择。移除每次点击新建的 200 ms 重试定时器。后台读取不得覆盖用户切换，完成后重新读策略并刷新界面。顶部关闭返回 `browser_only` 属于成功，`mode` 应提示切回 Clash 规则模式。长组名截断时保留完整提示。
-- `SaveConfig` 在写文件前再次检查。切换中、独立开关开启或状态为 `on`、`global_on`、`pending`、`bypass`、`browser_only`、`legacy` 时阻止覆盖。保留原子保存和用户权限限制，写失败时保留旧配置。处理切换超时后重新读取实际状态，避免误报成功。
+### Firefox 配置目录与 DNS
+
+1. 扩展 `FindFirefoxProfile`。单独保存选定目录，增加「换目录」。校验目录身份和 `prefs.js`，拒绝已被替换的目录。升级优先复用唯一有效的旧管理记录。多份记录或原目录无效时让用户选择，取消不覆盖上次选择。目录记忆要独立于恢复偏好时清空的 `firefox-managed.json`。
+2. 让 `ConfigureFirefox` 显式接收行内动作。复用根目录 [firefox_prefs.py](../firefox_prefs.py)，用 Windows 的 Python 解释器执行 `-I -B "<脚本>" <动作> "<目录>"`，不要传 Mac 的 `--mac`。核对安装包带的是新脚本。调用失败就中止启动，不能静默使用别的配置。
+3. 每次直连启动都应写入 `network.proxy.type=0` 和 `network.trr.mode=5`，让 Firefox 使用系统 DNS。保留独立模式原有限制。「原有设置」仅恢复所选目录里由助手管理的偏好。移除 `OnPolicyChanged` 关闭开关时对所有 Firefox 配置调用 `ConfigureFirefox(null)` 的逻辑，否则直连设置会被误撤销。
+4. 保留 `cba705f` 的入口归属核验、端口冲突处理、连续切换队列、保存保护，以及旧策略兼容行为。无需改动 Mac、Android、Clash 分流、用户节点或订阅。
+
+### 新增回归用例
+
+- 临时运行目录下模拟多个浏览器，测试刷新、重启、逐项保存、损坏文件和写入失败。覆盖独立入口离线时仍可选择直连、原有设置。检查 Chromium 直连参数不残留 `--proxy-server` 或 `--host-resolver-rules`。
+- Firefox 用含空格和中文的临时目录，覆盖首次选择、换目录、取消、目录被替换、旧记录迁移。按「直连 → 独立代理 → 直连 → 重复启动 → 原有设置」验收，逐步核对 DNS、偏好快照和管理标记。关闭独立开关不能修改直连目录。
+- 参考 [共享测试](../tests/test_browser.py) 和 [Mac 离屏测试](../tests/macos_ui.m)，补充 [Windows 界面用例](../tests/windows_ui.cs) 和 [Windows 测试入口](../tests/test_windows.py)。用模拟启动器核对参数，无需访问真实网站。
 
 ## 离线验收
 

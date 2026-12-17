@@ -18,7 +18,7 @@
 1. [安装助手](#安装与升级)。在 Clash Verge 加载订阅，选「规则」，从订阅原有代理组选择可用的前置节点。需要其他软件经 Clash 时，按需开启系统代理或 TUN。
 2. 在助手填写服务商提供的 HTTP、HTTPS 或 SOCKS5 入口。服务器只填域名或 IP，端口单独填写，用户名和密码同时填写或同时留空。点击「保存配置」。
 3. 按下面的表选择两个开关。**只保护浏览器时，顶部开关可以一直关着。**
-4. 首次接入前，保存工作并彻底退出目标浏览器。点击「接入 Edge」「接入 Chrome」或「独立启动 Firefox」。已通过助手接入的窗口可以直接切换下方开关。
+4. 首次接入前，保存工作并彻底退出目标浏览器。macOS 在对应浏览器一行选择「独立代理」并点「启动」。Windows 点击「接入 Edge」「接入 Chrome」或「独立启动 Firefox」。已通过助手接入的窗口可以直接切换下方开关。
 5. 打开新连接，按[检查出口](#检查出口)确认实际结果，再登录重要账号。首次启用、关闭最后一个住宅开关或切换订阅时，可能短暂中断连接。
 
 > [!WARNING]
@@ -42,6 +42,23 @@
 
 ## 浏览器设置
 
+### macOS 按浏览器选择联网方式
+
+在「浏览器独立代理」下滚动查看本机浏览器，安装新浏览器后点「刷新列表」。例如，把 Chrome 设为「独立代理」并打开下方开关，Firefox 设为「本地直连」。二者可以同时使用。上面的开关组合表只适用于接入助手入口的浏览器。
+
+| 选择 | 从该行启动后的行为 |
+| --- | --- |
+| 独立代理 | 接入本机 18758 入口。下方开关开启时通过住宅出口，关闭时跟随 Clash。入口不可用时阻止从这一行启动 |
+| 本地直连 | 浏览器停用自身的代理，不依赖住宅入口或独立开关。使用本地网络，不额外拦截境外网站。网站可能看到本地公网 IP |
+| 原有设置 | Chromium 不附加网络参数。Firefox 尝试恢复所选配置目录的原偏好。系统或浏览器原有代理仍可能生效 |
+
+选择会自动保存，**只在下次从该行启动时应用**。先保存工作，用 ⌘Q 退出目标浏览器，再点「启动」。助手不会强制退出进程。只切换独立开关无需重启已经接入的窗口。Chrome 和 Firefox 沿用旧版的独立入口选项，其余新识别的浏览器默认保留原有设置。Safari 等没有适配的应用仅列出名称和限制。
+
+- Chrome、Edge、Brave、Vivaldi 和 Chromium 等使用启动参数。直连时传入 [Chromium 的 --no-proxy-server](https://www.chromium.org/developers/design-documents/network-settings/)。退出后直接点普通浏览器图标不会带上这些参数。
+- Firefox 首次接入成功后，助手单独记住配置目录。升级时会优先沿用唯一有效的旧记录。要切换配置，点 Firefox 行的「换目录」，选择含有 `prefs.js` 的具体目录。取消会保留原选择。更换只在下次通过助手启动时生效，不会自动恢复旧目录的网络偏好。如果原目录失效或不可读，助手会重新询问。
+- Firefox 使用所选个人配置目录。每次从助手以「本地直连」启动时，Firefox 都会停用浏览器代理（`network.proxy.type=0`），[关闭独立的 DNS over HTTPS](https://firefox-source-docs.mozilla.org/networking/dns/trr-skip-reasons.html#trr-off-explicit)（`network.trr.mode=5`），跟随系统 DNS。系统或 TUN 可以处理这些域名查询。助手不会修改 macOS 的 DNS 服务器。该目录会记住设置，即使从普通图标再次启动。选择「原有设置」并从助手启动同一目录才能移除管理区块。切换独立开关不会改写直连设置。
+- 本地直连作用于浏览器代理层。系统 VPN、Clash TUN、企业策略和扩展仍可能改变实际出口。切换前留意可能自动恢复的标签页，列表显示的是下次启动的选择，无法证明当前窗口的出口。
+
 ### Windows 和 macOS 入口状态
 
 界面通过后台持有的文件锁判断本机浏览器入口状态，不向端口发送探测请求。「本机入口已监听」只能说明助手已经监听端口，仍需确认具体浏览器是否已接入。独立代理开启后，后台会逐条核验新连接。
@@ -59,9 +76,9 @@ Windows 上，接入 Chrome 或 Edge 始终需要助手入口。Firefox 在独�
 | Chrome 或 Edge 完全退出后再次使用 | 再从助手接入。即使先关闭保护，也能从助手启动，之后随时切换 |
 | Firefox 已写入助手配置 | 同一份个人配置会记住代理。切开关无需重启，彻底解除接入见下文 |
 
-**Chrome / Edge**　Windows 支持两者，macOS 界面提供 Chrome。退出时注意后台进程，macOS 使用 ⌘Q。在 `chrome://version` 或 `edge://version` 的命令行查找 `--proxy-server=http://127.0.0.1:18758`。助手同时限制本地解析和 WebRTC 非代理 UDP，禁用 QUIC，并请求恢复上次会话。这些参数在当前进程中持续生效。
+**Chrome / Edge**　两端均可从助手接入。退出时注意后台进程，macOS 使用 ⌘Q。在 `chrome://version` 或 `edge://version` 的命令行查找 `--proxy-server=http://127.0.0.1:18758`。助手同时限制本地解析和 WebRTC 非代理 UDP，禁用 QUIC，并请求恢复上次会话。这些参数在当前进程中持续生效。
 
-**Firefox**　先从 `about:support` 确认包含 `prefs.js` 的配置目录。打开独立保护并点击「独立启动 Firefox」。助手向该目录的 `user.js` 写入带标记的设置，配置 HTTP / HTTPS 代理、禁止失败后自动直连、关闭 DNS 预取、独立 DoH 和 HTTP/3，并限制 WebRTC ICE。回环地址排除在代理之外。已有 `user.js` 首次修改前会备份。
+**Firefox**　先从 `about:support` 确认包含 `prefs.js` 的配置目录。打开独立保护，macOS 在 Firefox 行选择「独立代理」并启动，Windows 点击「独立启动 Firefox」。助手向该目录的 `user.js` 写入带标记的设置，配置 HTTP / HTTPS 代理、禁止失败后自动直连、关闭 DNS 预取、独立 DoH 和 HTTP/3，并限制 WebRTC ICE。回环地址排除在代理之外。已有 `user.js` 首次修改前会备份。
 
 ### 检查出口
 
@@ -75,7 +92,7 @@ Windows 上，接入 Chrome 或 Edge 始终需要助手入口。Firefox 在独�
 只想跟随 Clash 时，关闭独立开关即可。已接入的窗口仍依赖本机后台和 Clash。要完全解除这项依赖，先关闭敏感页面，再按浏览器操作。
 
 - **Chrome / Edge**　彻底退出后从普通快捷方式启动，检查命令行不再带有 `18758`。系统代理或 TUN 仍可接管流量。
-- **Firefox**　完全退出后关闭独立开关。若关开关时 Firefox 仍在运行，退出后从助手点一次「正常启动 Firefox」，选择同一配置。助手会移除管理区块并尝试恢复记录的偏好。如果恢复失败，先备份当前文件，核对 `user.js.before-residential-helper` 和 `about:config`，保留自己后续修改的设置。
+- **Firefox**　macOS 需要完全退出 Firefox，选「原有设置」并启动同一份配置。Windows 需要完全退出后关闭独立开关。Windows 上若关开关时 Firefox 仍在运行，退出后从助手点一次「正常启动 Firefox」，选择同一配置。助手会移除管理区块并尝试恢复记录的偏好。如果恢复失败，先备份当前文件，核对 `user.js.before-residential-helper` 和 `about:config`，保留自己后续修改的设置。
 
 ## 设计架构
 
@@ -153,7 +170,7 @@ powershell -ExecutionPolicy Bypass -File .\windows\install.ps1 -DesktopShortcut
 
 **`residential.json` 保存明文住宅凭据，`browser-route.json` 包含本机专用入口的认证信息。** 不要公开运行目录、订阅、备份、原始日志或带有账号和地址的截图。`18758` 只监听回环地址，其他本机进程也可能使用它。
 
-`residential-mode` 记录顶部的分流方式，`browser-mode` 记录独立开关，`firefox-managed.json` 记录 Firefox 配置位置与原有偏好。`backup.*` 保存安装器备份。
+`residential-mode` 记录顶部的分流方式，`browser-mode` 记录独立开关，`firefox-managed.json` 记录 Firefox 配置位置与原有偏好。macOS 另用 `mac-browser-modes.json` 按应用标识保存各浏览器下次启动的选择。`mac-firefox-profile.plist` 只记录 Firefox 的目录选择及文件系统标识和书签，恢复浏览器代理设置时仍会保留。`backup.*` 保存安装器备份。
 
 ## 故障排查
 

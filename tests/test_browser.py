@@ -193,6 +193,73 @@ class Browser(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent[1],b'')
 
 class Firefox(unittest.TestCase):
+    def test_direct_switches_and_restores_original(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ff, 'TRACK', Path(tmp)/'track.json'):
+            p, u = Path(tmp)/'prefs.js', Path(tmp)/'user.js'
+            user = 'user_pref("unrelated", 2);\n'
+            orig = {'network.proxy.type':5, 'network.proxy.http':'previous.test',
+                    'network.proxy.http_port':8000, 'network.trr.mode':2}
+            p.write_text(user + ff.render(orig))
+            u.write_text(user)
+            ff.configure(tmp, True)
+            p.write_text(user + ff.render(ff.PREFS))
+            ff.configure(tmp, True, direct=True)
+            ff.configure(tmp, True, direct=True)
+            self.assertEqual(ff.values(u.read_text()), {'network.proxy.type':0, 'network.trr.mode':5})
+            self.assertNotIn('18758', u.read_text())
+            self.assertEqual(ff.values(p.read_text()), orig)
+            self.assertEqual(u.read_text().count(ff.BEGIN), 1)
+            p.write_text(user + ff.render(dict(orig, **{'network.proxy.type':0, 'network.trr.mode':5})))
+            ff.configure(tmp, True)
+            self.assertEqual(ff.values(u.read_text()), ff.PREFS)
+            # Restore before Firefox even started in the new mode.
+            ff.configure(tmp, False)
+            self.assertEqual(ff.values(p.read_text()), orig)
+            self.assertEqual(u.read_text(), user)
+            self.assertEqual(json.loads(ff.TRACK.read_text()), {})
+
+    def test_upgrade_direct_without_losing_original_dns(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ff, 'TRACK', Path(tmp)/'track.json'):
+            p, u = Path(tmp)/'prefs.js', Path(tmp)/'user.js'
+            key = str(Path(tmp).resolve())
+            original = {'network.proxy.type':5, 'network.trr.mode':3}
+            ff.TRACK.write_text(json.dumps({key:original}))
+            legacy = ff.render({'network.proxy.type':0})
+            u.write_text(ff.BEGIN+'\n'+legacy+ff.END+'\n')
+            p.write_text(legacy+ff.render({'network.trr.mode':3}))
+            for direct in (True, False, True, True):
+                ff.configure(tmp, True, direct=direct)
+                current = ff.values(u.read_text())
+                self.assertEqual(current['network.trr.mode'], 5)
+                self.assertEqual(current['network.proxy.type'], 0 if direct else 1)
+                self.assertEqual(u.read_text().count(ff.BEGIN), 1)
+                self.assertEqual(json.loads(ff.TRACK.read_text())[key], original)
+                p.write_text(ff.render(current))
+            ff.configure(tmp, False)
+            self.assertEqual(ff.values(p.read_text()), original)
+            self.assertNotIn(ff.BEGIN, u.read_text())
+
+    def test_direct_restores_absent_dns_preference(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ff, 'TRACK', Path(tmp)/'track.json'):
+            p, u = Path(tmp)/'prefs.js', Path(tmp)/'user.js'
+            custom = 'user_pref("network.trr.uri", "https://example.invalid/dns-query");\n'
+            p.write_text(custom)
+            ff.configure(tmp, True, direct=True)
+            self.assertEqual(ff.values(u.read_text()), {'network.proxy.type':0, 'network.trr.mode':5})
+            p.write_text(custom + ff.render(ff.values(u.read_text())))
+            ff.configure(tmp, False)
+            self.assertEqual(p.read_text(), custom)
+
+    def test_direct_only_does_not_override_unrelated_user_edits(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ff, 'TRACK', Path(tmp)/'track.json'):
+            p, u = Path(tmp)/'prefs.js', Path(tmp)/'user.js'
+            p.write_text('user_pref("network.proxy.type", 1);\n')
+            ff.configure(tmp, True, direct=True)
+            p.write_text(ff.render({'network.proxy.type':0,'network.trr.mode':3}))
+            ff.configure(tmp, False)
+            self.assertEqual(ff.values(p.read_text()), {'network.proxy.type':1,'network.trr.mode':3})
+            self.assertNotIn(ff.BEGIN, u.read_text())
+
     def test_managed_restore_preserves_custom_settings(self):
         with tempfile.TemporaryDirectory() as tmp,patch.object(ff,'TRACK',Path(tmp)/'track.json'):
             p=Path(tmp)/'prefs.js'

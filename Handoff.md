@@ -1,13 +1,13 @@
 # RelayHarbor · macOS 开发交接
 
-**给在 Mac 上接手的开发者或 Agent。先把现有功能在 macOS 上跑通，再推进专用浏览器。** 用户希望 Google、Claude 所在的浏览器稳定使用住宅出口，日常浏览器和其他软件照常分流。Clash 必须保持「规则」模式，用户自己选前置节点。
+Mac 构建 4 已支持按浏览器选择联网方式、记住 Firefox 配置目录和直连时跟随系统 DNS。Windows 开发者请先读 [Windows 同步清单](windows/HANDOFF.md)。Clash 保持规则模式，前置节点由用户选择。
 
 先读 [README 的开关组合](README.md#开关组合)、[设计架构](README.md#设计架构) 和 [浏览器隔离评审](docs/browser-isolation.md)。README 描述现有功能。评审中的独立资料目录、专用快捷方式和系统级网络限制属于改进建议，尚未实现。
 
 ## 先确认工作区与权限
 
 1. 读取 Mac 上适用的 `AGENTS.md` 和用户级 `task-rules`。先检查工作目录、分支、最近提交、未提交改动和未跟踪文件。保留用户已有工作，不要用重置或覆盖整个目录的方式同步。
-2. 本次交接时 Windows 的 HEAD 为 `9f58aef`，**工作区内容超出该提交**。当时 `browser_proxy.py`、`firefox_prefs.py`、`tests/test_browser.py`、`tests/loopback.py`、`assets/RelayHarbor.icns`、`docs/browser-isolation.md` 和本文件都未被 Git 跟踪，另有多处已修改文件。Mac 即使处于相同提交，也要核对下面的文件和功能标记。不要只复制 `main.m`。
+2. 本次合入了 Windows 提交 `cba705f`。保留它对监听状态、切换队列和配置保存的保护。共享的 `firefox_prefs.py` 要与启动器配套，Mac 从应用包读取脚本，Windows 从运行目录读取脚本。
 3. 本次交接覆盖源码开发、隔离测试和构建。Windows 上的安装与浏览器测试授权不自动延伸到 Mac。**禁止真实或模拟切换节点、增加代理组、改订阅、改内核或重载用户的 Clash。** 未获 Mac 端明确授权前，不运行 `install.sh`、不启动真实后台、不写 LaunchAgent、不改系统代理、TUN 或防火墙，不改用户浏览器配置或结束浏览器进程。
 4. **所有下载由用户亲自完成。** 先检查本机工具和缓存。不要触发自动安装、包管理器拉取、工具链下载或内核资源更新。若缺资源，提供官方链接、所需文件名、版本和建议路径，继续不依赖它的任务。若缺项目文件，先检查本地分支和已有副本，再列出需要用户同步的文件。不要同步运行目录、账号、订阅、浏览器资料或备份。
 5. 优先等待进程退出或一次阻塞等待。能靠结束通知解决就不设定时任务。确需长任务监控时，全会话合并为一个任务，首次及后续间隔均至少 5 分钟，记录进程、日志和成功条件，结束即停。禁止短间隔轮询或重复打印日志。若另行授权委派，把下载、监控和节点限制原样传递。
@@ -27,18 +27,24 @@ do
 done
 grep -nE 'browser_only|new_listener|browser-route.json' control.py
 grep -nE 'specialProxy|inboundName|inboundPort' browser_proxy.py
-grep -nE 'browser_only|接入 Chrome|strict-clash' main.m
+grep -nE 'browser_only|installedBrowsers|firefoxProfile|strict-clash' main.m
 grep -nE 'check_independent|check_toggle' tests/loopback.py
 ```
 
 ## 当前进度与验收基线
 
-| 范围 | 交接时已有证据 | Mac 要补的证据 |
-| --- | --- | --- |
-| 共享路由与后台 | Windows 上 23 个 Python 单测、脚本检查和固定节点回环测试通过 | 使用 Mac 自带的实际运行解释器和本地 Mihomo 重跑，尤其验证专用入口元数据 |
-| 浏览器出口 | Windows 的 Edge 在助手全局模式下测过公网出口。规则与独立保护组合已在隔离内核验证 | 尚无真实 Mac 浏览器公网测试。不得将 Windows 的结果当作 Mac 验收 |
-| macOS 客户端 | `main.m` 已有两组开关、Chrome / Firefox 启动及 `browser_only` 状态 | 本机编译、签名、窗口布局、套接字、启动参数、配置恢复和后台部署仍待验证 |
-| 专用浏览器 | 已完成[风险分析与验收建议](docs/browser-isolation.md#实施顺序与验收) | 先确认产品选择，再实现独立资料和实例生命周期 |
+### 构建 4 的行为
+
+- 从系统读取已安装的浏览器，按应用标识把下次启动方式写入 `mac-browser-modes.json`。独立开关只管选择「独立代理」并已接入的进程。直连和原有设置不依赖入口。模式更换后需完全退出目标浏览器再从助手启动。
+- Firefox 配置选择保存在 `mac-firefox-profile.plist`。优先使用已记住且身份匹配的目录，首次升级可迁移唯一的旧记录。目录被替换、记录损坏或存在歧义时由用户重选。「换目录」取消后保留原选择。恢复原偏好不清除此记录。
+- `firefox_prefs.py --mac direct <目录>` 只管理无代理和系统 DNS 两个偏好。旧版只写代理，会留下独立 DoH。已经在 Firefox 中手动确认，切换系统 DNS 并清理旧解析缓存后，必应与百度可打开。脚本在下次启动前写入偏好，不清理用户数据，也不修改系统 DNS 或 TUN。
+- 三种模式、启动参数和限制见 [浏览器设置](README.md#浏览器设置)。系统 VPN、TUN 或扩展仍可能影响实际出口。专用资料目录与系统级网络限制仍在[评审](docs/browser-isolation.md)阶段。
+
+### 已验证和待验证
+
+合入 `cba705f` 后在 macOS 27.0 arm64、系统 Python 3.9.6 上运行，35 个单测通过，6 个 Windows 专用测试跳过。AppKit 离屏测试、规则脚本、两项 Mihomo 1.19.35 回环测试、临时构建及本地签名检查通过。已用打包脚本和临时资料验证直连、代理、重复直连与恢复。尚未使用构建 4 重启真实 Firefox 全程复测，也没有核验真实公网出口。
+
+以下表格仅针对选择「独立代理」的已接入窗口。
 
 **最重要的回归用例**是顶部选「遵循 Clash 规则」，下方开启独立保护。普通应用应保留订阅中原本的直连和拦截，受保护浏览器则统一走住宅出口。只给浏览器用住宅时，顶部可以关闭。两种情形都依赖 Clash 在线。
 
@@ -56,13 +62,13 @@ grep -nE 'check_independent|check_toggle' tests/loopback.py
 
 | 文件 | 首先核对什么 |
 | --- | --- |
-| [main.m](main.m) | `render`、`sync:`、`updateBrowserStatus`、`policyChanged:`、`startBrowser:`。顶部关闭但收到 `browser_only` 是成功。检查中文长组名、保存失败、后台暂不可用以及连续点击时状态是否准确。Mac 当前支持 Chrome、Firefox |
+| [main.m](main.m) | `render`、`sync:`、`updateBrowserStatus`、`policyChanged:`、`startBrowser:`。顶部关闭但收到 `browser_only` 是成功。检查中文长组名、保存失败、后台暂不可用以及连续点击时状态是否准确。Mac 可配置 Firefox 和白名单内的 Chromium 系浏览器，其他应用只列出限制 |
 | [control.py](control.py) | `Local.connect` 查找同用户 Unix 套接字。`wrap`、`global_front`、`new_listener`、`apply_action` 构造规则和带认证的随机回环入口。只使用现有组或节点作为 `dialer-proxy`，不要改原节点、测速、GLOBAL 成员或写死订阅名 |
 | [gateway.py](gateway.py) | 安装为 `switch.py`，以 `python3 -I` 运行。`serve` 监听的浏览器入口为 `127.0.0.1:18758`。`watch_mode` 清理不符合当前开关的连接，`guard_route` 检查当前路径，`watch_subscription` 跟踪订阅和独立开关变化 |
 | [browser_proxy.py](browser_proxy.py) | `route` 检查内核模式和住宅出站，`tunnel` 建立 CONNECT，`verified` 核对源端口、目标、`inboundName`、`inboundPort`、`specialProxy` 和 `chains`。核验前不得转交浏览器 TLS 握手、Cookie 或 HTTP 内容 |
 | [firefox_prefs.py](firefox_prefs.py) | 只用临时 Firefox 配置，验证重复接入不重复写块、关闭可恢复、用户其他偏好保留、标记损坏时停止写入 |
 | [Script.js](Script.js) | 原样返回订阅。分流由共享控制器在内存中完成。不要把路由逻辑再搬进全局脚本 |
-| [build.sh](build.sh) 与 [install.sh](install.sh) | 界面从应用包读取 `control.py`，后台从运行目录读取另一份。核对两份内容、解释器、脚本名、文件权限、图标、签名与启动路径 |
+| [build.sh](build.sh) 与 [install.sh](install.sh) | 界面从应用包读取 `control.py` 和 `firefox_prefs.py`，后台从运行目录读取另一份。核对两份内容、解释器、脚本名、文件权限、图标、签名与启动路径 |
 
 ### 需要重点验证的 Mac 差异
 
@@ -103,7 +109,7 @@ fi
   tmp="$(mktemp -d)"
   printf '临时构建目录  %s\n' "$tmp"
   mkdir -p "$tmp/assets"
-  cp build.sh main.m control.py "$tmp/"
+  cp build.sh main.m control.py firefox_prefs.py "$tmp/"
   cp assets/RelayHarbor.icns "$tmp/assets/"
   cd "$tmp"
   bash build.sh
@@ -111,6 +117,7 @@ fi
   test -x "$app/Contents/MacOS/ClashPanel"
   plutil -lint "$app/Contents/Info.plist"
   cmp control.py "$app/Contents/Resources/control.py"
+  cmp firefox_prefs.py "$app/Contents/Resources/firefox_prefs.py"
   cmp assets/RelayHarbor.icns "$app/Contents/Resources/RelayHarbor.icns"
   codesign --verify --strict "$app"
 )
