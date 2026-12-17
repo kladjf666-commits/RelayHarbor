@@ -121,7 +121,7 @@ namespace RelayHarbor
         }
     }
 
-    internal class MainForm : Form
+    internal partial class MainForm : Form
     {
         private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
         private static readonly Regex HostRegex = new Regex(@"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$", RegexOptions.Compiled);
@@ -147,6 +147,7 @@ namespace RelayHarbor
         private Button _resetButton;
         private Button _saveButton;
         private ToggleSwitch _independent;
+        private Label _policyLabel;
         private Label _explainLabel;
         private Button _chromeButton;
         private Button _edgeButton;
@@ -158,11 +159,18 @@ namespace RelayHarbor
         private string _state = "missing";
         private bool _dirty;
         private bool _busy;
+        private string _queuedAction;
+        private string _syncWarning;
+        private bool _knownPolicy;
+        private readonly Func<string,string> _controller;
+        private readonly ToolTip _statusTip = new ToolTip();
         private bool _suppressEdit;
 
-        public MainForm()
+        public MainForm() : this(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), null) { }
+
+        internal MainForm(string appData, Func<string,string> controller)
         {
-            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            _controller = controller ?? SelectExit;
             _runtimeDir = Path.Combine(appData, "RelayHarbor", "browser-switch");
             _filePath = Path.Combine(_runtimeDir, "residential.json");
             _policyPath = Path.Combine(_runtimeDir, "browser-mode");
@@ -185,6 +193,7 @@ namespace RelayHarbor
                 }
             };
             _pollTimer.Start();
+            Disposed += delegate { _pollTimer.Dispose(); _statusTip.Dispose(); };
         }
 
         private void LoadSavedConfig()
@@ -261,6 +270,7 @@ namespace RelayHarbor
             _statusLabel = MakeLabel("", 28, 56, 492, 24, 9.5F, FontStyle.Regular, Color.FromArgb(100, 100, 100));
             _statusLabel.AutoEllipsis = true;
             _statusLabel.UseMnemonic = false;
+            _statusLabel.UseMnemonic = false;
             Controls.Add(_statusLabel);
 
             Controls.Add(MakeSeparator(28, 88, 492));
@@ -314,7 +324,8 @@ namespace RelayHarbor
             _independent.CheckedChanged += delegate { OnPolicyChanged(); };
             Controls.Add(_independent);
 
-            Controls.Add(MakeLabel("仅住宅出口 · 失败即断网", 248, 464, 274, 28, 10F, FontStyle.Bold, Color.FromArgb(0, 103, 192)));
+            _policyLabel = MakeLabel("", 248, 464, 274, 28, 10F, FontStyle.Bold, Color.FromArgb(0, 103, 192));
+            Controls.Add(_policyLabel);
 
             _explainLabel = MakeLabel("", 28, 502, 492, 22, 9F, FontStyle.Regular, Color.FromArgb(100, 100, 100));
             Controls.Add(_explainLabel);
@@ -391,10 +402,10 @@ namespace RelayHarbor
             bool applied = _state == "on" || _state == "global_on";
             bool pending = _state == "pending" || _state == "bypass";
             bool ready = applied || _state == "off" || _state == "browser_only";
-            _toggle.Checked = applied || pending;
+            if (!_busy) _toggle.Checked = applied || pending;
             _toggle.Enabled = !_busy && (applied || pending || (ready && !_dirty && _saved != null));
             _routeCombo.Enabled = !_busy && ready && !_dirty;
-            if (applied)
+            if (applied && !_busy)
             {
                 _suppressEdit = true;
                 _routeCombo.SelectedIndex = _state == "global_on" ? 1 : 0;
@@ -404,16 +415,17 @@ namespace RelayHarbor
             {
                 case "on": _statusLabel.Text = "已启用规则分流 · 各代理策略沿用原节点，直连和拦截不变"; break;
                 case "global_on": _statusLabel.Text = "已启用全局代理 · 前置为 " + _front; break;
-                case "browser_only": _statusLabel.Text = "已关闭 · 其他应用按原规则联网，仅浏览器使用住宅出口"; break;
+                case "browser_only": _statusLabel.Text = "已关闭 · 其他应用按原规则联网，保留浏览器住宅入口"; break;
                 case "off": _statusLabel.Text = "已关闭 · 使用 Clash 原有模式和节点"; break;
                 case "pending": _statusLabel.Text = "住宅未生效 · 正在等待订阅适配，可关闭开关取消"; break;
                 case "bypass": _statusLabel.Text = "住宅未生效 · 请将 Clash 切回规则模式"; break;
-                case "mode": _statusLabel.Text = "请先在 Clash 选择规则或全局模式"; break;
+                case "mode": _statusLabel.Text = "请将 Clash 切回规则模式"; break;
                 case "legacy": _statusLabel.Text = "检测到旧版住宅出口，请重载 Clash 本地配置"; break;
                 case "unsupported": _statusLabel.Text = "无法识别订阅目标，请检查记忆选择和住宅配置"; break;
                 case "stale": _statusLabel.Text = "订阅正在更新，请稍后重试"; break;
                 default: _statusLabel.Text = "请检查 Clash 配置和安装的 Python 控制模块"; break;
             }
+            _statusTip.SetToolTip(_statusLabel, _statusLabel.Text);
             UpdateBrowserStatus();
             _statusLabel.ForeColor = !ready ? Color.FromArgb(196, 102, 0)
                 : applied ? Color.FromArgb(0, 103, 192) : Color.FromArgb(100, 100, 100);
@@ -436,8 +448,9 @@ namespace RelayHarbor
                 {
                     if (!child.WaitForExit(8000))
                     {
-                        child.Kill();
-                        return "missing";
+                        try { child.Kill(); child.WaitForExit(1000); }
+                        catch (InvalidOperationException) { }
+                        return "timeout";
                     }
                     return child.ExitCode == 0 ? child.StandardOutput.ReadToEnd().Trim() : "missing";
                 }
@@ -449,61 +462,59 @@ namespace RelayHarbor
         {
             if (_busy)
             {
-                if (action != "read")
-                {
-                    _toggle.Enabled = false;
-                    System.Windows.Forms.Timer retry = new System.Windows.Forms.Timer();
-                    retry.Interval = 200;
-                    retry.Tick += delegate
-                    {
-                        retry.Stop();
-                        retry.Dispose();
-                        if (!IsDisposed) SyncState(action);
-                    };
-                    retry.Start();
-                }
+                // A poll must never replace a pending user choice.
+                if (action != "read") _queuedAction = action;
                 return;
             }
 
             _busy = true;
-            bool isChange = action != "read";
-            if (isChange)
+            _saveButton.Enabled = false;
+            if (action != "read")
             {
-                _toggle.Enabled = false;
-                _routeCombo.Enabled = false;
+                if (_noteLabel.Text == _syncWarning) _noteLabel.Text = "";
+                _syncWarning = null;
                 _statusLabel.Text = "正在切换 Clash 出口…";
             }
 
             ThreadPool.QueueUserWorkItem(delegate
             {
-                string result = SelectExit(action);
+                string result = _controller(action);
+                bool timedOut = result == "timeout";
+                if (timedOut && action != "read") result = _controller("read");
                 try
                 {
                     if (!IsDisposed && IsHandleCreated)
-                    {
-                        BeginInvoke((MethodInvoker)delegate
-                        {
-                            _busy = false;
-                            string[] fields = result.Split(new char[] { '|' }, 2);
-                            _state = fields[0];
-                            _front = fields.Length == 2 ? fields[1] : "";
-                            RenderState();
-                            bool matched = (action == "rule" && _state == "on") ||
-                                           (action == "global" && _state == "global_on") ||
-                                           (action == "off" && (_state == "off" || _state == "browser_only" || _state == "mode"));
-                            if (isChange && !matched)
-                            {
-                                _noteLabel.Text = "切换未完成，请检查 Clash 配置后重试。";
-                                _noteLabel.ForeColor = Color.FromArgb(196, 43, 28);
-                            }
-                        });
-                    }
+                        BeginInvoke((MethodInvoker)delegate { FinishSync(action, result, timedOut); });
                 }
-                catch
-                {
-                    // Form closed while background request was in flight.
-                }
+                catch (InvalidOperationException) { /* Window closed during dispatch. */ }
             });
+        }
+
+        private void FinishSync(string action, string result, bool timedOut)
+        {
+            _busy = false;
+            ShowPolicy();
+            if (_queuedAction != null)
+            {
+                string next = _queuedAction;
+                _queuedAction = null;
+                SyncState(next);
+                return;
+            }
+            string[] fields = result.Split(new char[] { '|' }, 2);
+            _state = fields[0];
+            _front = fields.Length == 2 ? fields[1] : "";
+            RenderState();
+            bool matched = (action == "rule" && _state == "on") ||
+                           (action == "global" && _state == "global_on") ||
+                           (action == "off" && (_state == "off" || _state == "browser_only"));
+            if (action != "read" && (!matched || timedOut))
+            {
+                _syncWarning = timedOut ? "切换超时，已重新查询。请核对上方实际状态。"
+                    : _state == "mode" ? "请将 Clash 切回规则模式。" : "切换未完成，请检查 Clash 配置后重试。";
+                _noteLabel.Text = _syncWarning;
+                _noteLabel.ForeColor = Color.FromArgb(196, 43, 28);
+            }
         }
 
         private void OnFieldEdited(object sender)
@@ -516,7 +527,7 @@ namespace RelayHarbor
                 _passBox.Text = "";
                 _suppressEdit = false;
             }
-            _noteLabel.Text = "尚未保存。开启中修改配置，请保存后重新开启。";
+            _noteLabel.Text = "尚未保存。请关闭两个开关，等待同步完成再保存。";
             _noteLabel.ForeColor = Color.FromArgb(196, 102, 0);
             RenderState();
         }
@@ -553,6 +564,17 @@ namespace RelayHarbor
         {
             if (_saved == null || !_saved.ContainsKey(key) || _saved[key] == null) return "";
             return Convert.ToString(_saved[key]);
+        }
+
+        private bool CanSave()
+        {
+            if (_busy || _queuedAction != null || _independent.Checked || !_knownPolicy) return false;
+            switch (_state)
+            {
+                case "on": case "global_on": case "pending": case "bypass":
+                case "browser_only": case "legacy": return false;
+                default: return true;
+            }
         }
 
         private void SaveConfig()
@@ -612,56 +634,109 @@ namespace RelayHarbor
             try
             {
                 string json = new JavaScriptSerializer().Serialize(obj);
-                WriteFileAtomic(_filePath, Utf8NoBom.GetBytes(json), true);
+                // Share the controller's byte lock with subscription refresh.
+                using (FileStream gate = new FileStream(Path.Combine(_runtimeDir, "residential.lock"),
+                    FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite))
+                {
+                    gate.Lock(0, 1);
+                    ShowPolicy();
+                    if (!CanSave() || File.Exists(Path.Combine(_runtimeDir, "residential-mode")))
+                    {
+                        _noteLabel.Text = "请先关闭两个开关，等待同步完成后再保存。";
+                        return;
+                    }
+                    WriteFileAtomic(_filePath, Utf8NoBom.GetBytes(json), true);
+                }
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                MessageBox.Show(this, "保存配置失败：" + ex.Message, "住宅 IP 助手", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                _noteLabel.Text = "保存失败，原配置未更改。请检查同步状态和目录权限。";
                 return;
             }
 
             _saved = obj;
             RestoreFields();
             _noteLabel.ForeColor = Color.FromArgb(16, 124, 16);
-            _noteLabel.Text = "已保存。若正在使用旧出口，请关闭两个开关后按需重开。";
+            _noteLabel.Text = "已保存。可按需开启住宅出口或浏览器独立代理。";
+        }
+
+        internal enum Listener { Offline, Ready, Conflict }
+
+        // gateway.py holds mandatory byte-range locks for its lifetime.
+        // A one-byte buffer prevents a read from crossing adjacent locks.
+        private static bool Locked(FileStream file, int offset)
+        {
+            file.Position = offset;
+            try { file.ReadByte(); return false; }
+            catch (IOException error)
+            {
+                if (Marshal.GetHRForException(error) == unchecked((int)0x80070021)) return true;
+                throw;
+            }
+        }
+
+        internal static Listener ReadListener(string runtime)
+        {
+            try
+            {
+                using (FileStream file = new FileStream(Path.Combine(runtime, "gateway.lock"),
+                    FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1))
+                {
+                    if (file.Length < 3 || !Locked(file, 0)) return Listener.Offline;
+                    bool conflict = Locked(file, 2);
+                    bool ready = Locked(file, 1);
+                    if (ready == conflict || !Locked(file, 0)) return Listener.Offline;
+                    return ready ? Listener.Ready : Listener.Conflict;
+                }
+            }
+            catch (IOException) { return Listener.Offline; }
+            catch (UnauthorizedAccessException) { return Listener.Offline; }
         }
 
         private void UpdateBrowserStatus()
         {
-            if (_independent == null || _explainLabel == null) return;
-            bool blocked = _independent.Checked && _state != "global_on" && _state != "on" && _state != "browser_only";
-            _explainLabel.Text = !_independent.Checked ? "已关闭 · 已接入的浏览器按 Clash 当前规则联网，可能直连。"
-                : blocked ? "暂时阻断 · 等待住宅入口就绪，请保持 Clash 规则模式。"
-                : "已接入的浏览器单独走住宅出口，核验失败即断网。";
-            _explainLabel.ForeColor = blocked ? Color.FromArgb(181, 71, 0) : Color.FromArgb(95, 95, 95);
+            Listener service = ReadListener(_runtimeDir);
+            bool enabled = _independent.Checked;
+            bool available = _state == "global_on" || _state == "on" || _state == "browser_only";
+            if (!_knownPolicy) _explainLabel.Text = "策略文件缺失或无效，阻止接入。请重新设置独立代理。";
+            else if (service == Listener.Conflict) _explainLabel.Text = "18758 端口被占用，无法确认入口。请暂停浏览器访问。";
+            else if (service != Listener.Ready) _explainLabel.Text = "浏览器后台未就绪，无法接入。请检查后台服务。";
+            else if (!enabled) _explainLabel.Text = "本机入口已监听 · 独立代理关闭，按 Clash 规则联网，可能直连。";
+            else if (!available) _explainLabel.Text = "本机入口已监听 · 等待住宅路由，核验失败时阻断请求。";
+            else _explainLabel.Text = "本机入口已监听 · 仅接入的请求逐条核验，尚未确认当前窗口。";
+            _explainLabel.ForeColor = !_knownPolicy || service != Listener.Ready || (enabled && !available)
+                ? Color.FromArgb(181, 71, 0) : Color.FromArgb(95, 95, 95);
+            bool ready = _knownPolicy && service == Listener.Ready;
+            _edgeButton.Enabled = _chromeButton.Enabled = ready;
+            _firefoxButton.Enabled = _knownPolicy && (!enabled || ready);
+            _saveButton.Enabled = CanSave();
         }
 
         private void ShowPolicy()
         {
             string val = "";
-            try
-            {
-                if (File.Exists(_policyPath)) val = File.ReadAllText(_policyPath, Utf8NoBom).Trim();
-            }
-            catch
-            {
-                val = "";
-            }
-
+            try { val = new UTF8Encoding(false, true).GetString(File.ReadAllBytes(_policyPath)).Trim(); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (DecoderFallbackException) { }
             bool enabled = val == "home-auto" || val == "home-strict" || val == "strict-clash";
+            _knownPolicy = enabled || val == "off" || val == "strict" || val == "auto";
             _independent.Checked = enabled;
-            UpdateBrowserStatus();
-            string verb = enabled ? "独立启动 " : "正常启动 ";
+            _policyLabel.Text = !_knownPolicy ? "策略无效 · 已阻止启动"
+                : enabled ? "已申请住宅出口 · 核验失败即阻断" : "独立关闭 · 允许按规则直连";
+            _policyLabel.ForeColor = !_knownPolicy ? Color.FromArgb(181, 71, 0)
+                : enabled ? Color.FromArgb(0, 103, 192) : Color.FromArgb(95, 95, 95);
+            _firefoxButton.Text = !_knownPolicy ? "Firefox 策略无效" : enabled ? "独立启动 Firefox" : "正常启动 Firefox";
             _chromeButton.Text = "接入 Chrome";
             _edgeButton.Text = "接入 Edge";
-            _firefoxButton.Text = verb + "Firefox";
+            UpdateBrowserStatus();
         }
 
         private void OnPolicyChanged()
         {
             if (_suppressEdit) return;
             bool enabled = _independent.Checked;
-            if (enabled && (_saved == null || _dirty))
+            if (enabled && _knownPolicy && (_saved == null || _dirty))
             {
                 ShowPolicy();
                 _browserInfoLabel.Text = "请先填写并保存住宅代理。";
@@ -672,10 +747,15 @@ namespace RelayHarbor
                 string value = enabled ? "strict-clash" : "off";
                 WriteFileAtomic(_policyPath, Utf8NoBom.GetBytes(value), false);
                 ShowPolicy();
+                if (!_knownPolicy || enabled != _independent.Checked)
+                {
+                    _browserInfoLabel.Text = "无法确认策略，请重新检查。";
+                    return;
+                }
                 _browserInfoLabel.Text = enabled
-                    ? "已开启。已接入的窗口无需重启，刷新网页即可。普通快捷方式启动的窗口不受保护。"
-                    : "已关闭。已接入的窗口交回 Clash，刷新网页即可。重新开启无需重启。";
-                if (!enabled && Process.GetProcessesByName("firefox").Length == 0 && !ConfigureFirefox(null))
+                    ? "已申请独立代理。请等待入口就绪，并确认浏览器从助手接入。"
+                    : "已关闭独立代理。已接入的页面可刷新，按 Clash 当前规则联网。";
+                if (!enabled && !BrowserRunning("firefox") && !ConfigureFirefox(null))
                     _browserInfoLabel.Text = "已关闭。请完全退出 Firefox，再点击正常启动以恢复原配置。";
             }
             catch (Exception ex)
@@ -810,10 +890,26 @@ namespace RelayHarbor
             catch { return false; }
         }
 
-        private void StartBrowser(BrowserKind kind)
+        private bool CheckLaunch(BrowserKind kind, bool independent)
         {
             ShowPolicy();
+            if (!_knownPolicy || independent != _independent.Checked)
+            {
+                _browserInfoLabel.Text = "策略无效或已变更，已停止启动。请核对设置。";
+                return false;
+            }
+            if ((independent || kind != BrowserKind.Firefox) && ReadListener(_runtimeDir) != Listener.Ready)
+            {
+                _browserInfoLabel.Text = "本机入口不可用，未启动浏览器。";
+                return false;
+            }
+            return true;
+        }
+
+        private void StartBrowser(BrowserKind kind)
+        {
             bool independent = _independent.Checked;
+            if (!CheckLaunch(kind, independent)) return;
             if (independent && (_saved == null || _dirty))
             {
                 _browserInfoLabel.Text = "请先保存住宅代理配置。";
@@ -832,9 +928,7 @@ namespace RelayHarbor
             else if (kind == BrowserKind.Edge) { procName = "msedge"; browserLabel = "Edge"; }
             else { procName = "chrome"; browserLabel = "Chrome"; }
 
-            List<Process> runningBrowsers = GetSessionProcesses(procName);
-            foreach (Process process in runningBrowsers) process.Dispose();
-            if (runningBrowsers.Count > 0)
+            if (BrowserRunning(procName))
             {
                 DialogResult answer = MessageBox.Show(
                     this,
@@ -850,8 +944,10 @@ namespace RelayHarbor
                 }
                 _browserInfoLabel.Text = "正在关闭 " + browserLabel + " 进程…";
                 _browserInfoLabel.Refresh();
-                if (!TerminateBrowserProcesses(procName))
+                if (!CheckLaunch(kind, independent)) return;
+                if (!TerminateBrowserProcesses(procName, kind, independent))
                 {
+                    if (!CheckLaunch(kind, independent)) return;
                     _browserInfoLabel.Text = "未能完全关闭 " + browserLabel + "，请在任务管理器中结束后重试。";
                     return;
                 }
@@ -861,6 +957,7 @@ namespace RelayHarbor
             if (kind == BrowserKind.Firefox)
             {
                 string profile = FindFirefoxProfile();
+                if (!CheckLaunch(kind, independent)) return;
                 if (string.IsNullOrEmpty(profile) || !ConfigureFirefox(profile))
                 {
                     _browserInfoLabel.Text = "未写入 Firefox 配置，请检查目录和访问权限。";
@@ -878,15 +975,13 @@ namespace RelayHarbor
 
             try
             {
+                if (!CheckLaunch(kind, independent)) return;
                 ProcessStartInfo psi = new ProcessStartInfo(exe, args);
                 psi.UseShellExecute = false;
-                Process.Start(psi);
-                if (!independent && kind == BrowserKind.Firefox)
-                    _browserInfoLabel.Text = browserLabel + " 已按原有设置启动，断网策略不生效。";
-                else if (kind == BrowserKind.Firefox)
-                    _browserInfoLabel.Text = "Firefox 已接入，之后可直接切开关。";
-                else
-                    _browserInfoLabel.Text = browserLabel + " 已接入。切换开关无需重启。完全退出后请从助手再次启动。";
+                using (Process launched = Process.Start(psi)) { }
+                _browserInfoLabel.Text = kind == BrowserKind.Firefox && !independent
+                    ? "已请求按原有设置启动 Firefox，独立保护未开启。"
+                    : "已请求启动 " + browserLabel + "。请检查接入设置和实际出口，普通窗口可能未接入。";
             }
             catch
             {
@@ -914,7 +1009,14 @@ namespace RelayHarbor
             return list;
         }
 
-        private static bool TerminateBrowserProcesses(string procName)
+        private static bool BrowserRunning(string procName)
+        {
+            List<Process> running = GetSessionProcesses(procName);
+            foreach (Process process in running) process.Dispose();
+            return running.Count != 0;
+        }
+
+        private bool TerminateBrowserProcesses(string procName, BrowserKind kind, bool independent)
         {
             List<Process> procs = GetSessionProcesses(procName);
             try
@@ -922,6 +1024,7 @@ namespace RelayHarbor
                 // First ask top-level windows to close gracefully so tabs/profile flush cleanly.
                 foreach (Process p in procs)
                 {
+                    if (!CheckLaunch(kind, independent)) return false;
                     try
                     {
                         if (p.MainWindowHandle != IntPtr.Zero) p.CloseMainWindow();
@@ -950,6 +1053,7 @@ namespace RelayHarbor
             {
                 foreach (Process p in procs)
                 {
+                    if (!CheckLaunch(kind, independent)) return false;
                     try { p.Kill(); } catch { }
                 }
             }
@@ -979,37 +1083,28 @@ namespace RelayHarbor
             }
 
             string tmp = path + ".tmp." + Guid.NewGuid().ToString("N");
-            File.WriteAllBytes(tmp, data);
-
-            if (restrictAcl)
+            try
             {
-                try
+                FileSecurity security = null;
+                if (restrictAcl)
                 {
-                    WindowsIdentity identity = WindowsIdentity.GetCurrent();
-                    if (identity != null && identity.User != null)
+                    using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
                     {
-                        FileSecurity sec = new FileSecurity();
-                        sec.SetAccessRuleProtection(true, false);
-                        sec.AddAccessRule(new FileSystemAccessRule(
-                            identity.User,
-                            FileSystemRights.FullControl,
+                        security = new FileSecurity();
+                        security.SetAccessRuleProtection(true, false);
+                        security.AddAccessRule(new FileSystemAccessRule(identity.User, FileSystemRights.FullControl,
                             AccessControlType.Allow));
-                        File.SetAccessControl(tmp, sec);
                     }
                 }
-                catch
-                {
-                    // Best-effort ACL tightening on non-NTFS volumes.
-                }
+                using (FileStream output = new FileStream(tmp, FileMode.CreateNew, FileSystemRights.Write,
+                    FileShare.None, 4096, FileOptions.None, security))
+                    output.Write(data, 0, data.Length);
+                if (File.Exists(path)) File.Replace(tmp, path, null);
+                else File.Move(tmp, path);
             }
-
-            if (File.Exists(path))
+            finally
             {
-                File.Replace(tmp, path, null, true);
-            }
-            else
-            {
-                File.Move(tmp, path);
+                if (File.Exists(tmp)) File.Delete(tmp);
             }
         }
 

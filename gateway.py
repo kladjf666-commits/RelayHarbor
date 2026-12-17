@@ -164,6 +164,28 @@ async def main():
 
 @contextlib.contextmanager
 def listener_state(value):
+    if sys.platform=='win32':
+        import errno, msvcrt
+        # Same per-user runtime as MainForm. Lock byte 0 before binding.
+        # Bytes 1 and 2 are live signals, never persistent readiness flags.
+        path=MODE.parent/'gateway.lock'
+        with os.fdopen(os.open(path,os.O_RDWR|os.O_CREAT|os.O_BINARY,0o600),'r+b',buffering=0) as lease:
+            try:
+                msvcrt.locking(lease.fileno(),msvcrt.LK_NBLCK,1)
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES,errno.EAGAIN,errno.EDEADLK): raise
+                yield None  # Another instance owns the listener and the record.
+                return
+            if os.fstat(lease.fileno()).st_size<3:
+                lease.seek(1)
+                lease.write(b'\0\0')
+            def publish(state):
+                if state in (b'ready',b'conflict'):
+                    lease.seek(1 if state==b'ready' else 2)
+                    msvcrt.locking(lease.fileno(),msvcrt.LK_NBLCK,1)
+            publish(value)
+            yield publish
+        return
     # macOS reads this lease without probing the port or talking to a stranger.
     # A crashed process releases its lock, so stale text never means ready.
     if sys.platform!='darwin':
@@ -178,7 +200,33 @@ def listener_state(value):
         lease.flush()
         yield
 
+async def windows_browser_listener(port):
+    import errno, socket
+    with listener_state(None) as publish:
+        if publish is None: return
+        with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as sock:
+            try:
+                sock.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
+                sock.bind((HOST,port))
+                browsers=await asyncio.start_server(serve,sock=sock)
+            except OSError as exc:
+                # Exclusive binds can report WSAEACCES for a collision.
+                if exc.errno!=errno.EADDRINUSE and getattr(exc,'winerror',None) not in (10048,10013):
+                    raise
+            else:
+                async with browsers:
+                    publish(b'ready')
+                    await browsers.serve_forever()
+                return
+        publish(b'conflict')
+        await asyncio.Future()
+
 async def browser_listener(port=18758):
+    if sys.platform=='win32':
+        # An inaccessible lease or socket must not stop subscription refresh.
+        with contextlib.suppress(OSError):
+            await windows_browser_listener(port)
+        return
     try:
         browsers=await asyncio.start_server(serve,HOST,port)
     except OSError as exc:
