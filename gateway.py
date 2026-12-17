@@ -1,10 +1,19 @@
 """Opt-in browser proxy and independent subscription observer."""
-import asyncio, contextlib, urllib.parse, re, runpy
+import asyncio, contextlib, urllib.parse, re, runpy, sys, os
 from types import SimpleNamespace
 HOST='127.0.0.1'
 from pathlib import Path
 MODE=Path(__file__).with_name('browser-mode')
 browser_streams={}
+protected_routes={}
+policy_versions={}
+
+def generation(path=None):
+    try:
+        s=(path if path is not None else MODE.parent/'browser-route.json').stat()
+        return (s.st_ino,s.st_size,s.st_mtime_ns)
+    except OSError:
+        return None
 
 # python -I does not add the script directory to sys.path.
 controller=runpy.run_path(str(Path(__file__).with_name("control.py")))
@@ -20,19 +29,26 @@ def browser_mode():
 async def watch_mode():
     while True:
         await asyncio.sleep(.1)
+        if not browser_streams: continue
         current=browser_mode()
+        stamp=generation()
+        policy_stamp=generation(MODE)
         for stream, mode in tuple(browser_streams.items()):
-            if mode!=current: stream.transport.abort()
+            if (mode!=current or (stream in policy_versions and policy_versions[stream]!=policy_stamp)
+                    or (stream in protected_routes and protected_routes[stream]!=stamp)):
+                stream.transport.abort()
 
 async def guard_route():
     while True:
         await asyncio.sleep(1)
-        if not browser_streams or browser_mode()!='strict-clash': continue
+        if not protected_routes or browser_mode()!='strict-clash': continue
+        checking=tuple(protected_routes)
         try:
             await asyncio.wait_for(asyncio.to_thread(proxy.route,controller),3)
         except Exception:
             if browser_mode()=='strict-clash':
-                for stream in tuple(browser_streams): stream.transport.abort()
+                for stream in checking:
+                    if stream in protected_routes: stream.transport.abort()
 
 async def watch_subscription():
     """Rebuild on local Verge file changes only while the user opted in."""
@@ -102,6 +118,7 @@ async def serve(r,w):
     try:
         hdr=await asyncio.wait_for(r.readuntil(b'\r\n\r\n'),40)
         if not re.match(rb'^(CONNECT [^ ]+|[A-Z]+ http://[^ ]+) HTTP/1\.[01]\r\n',hdr):raise ValueError()
+        policy_versions[w]=generation(MODE)
         mode=browser_mode()
         if mode=='blocked': raise ValueError('unknown browser policy')
         browser_streams[w]=mode
@@ -112,9 +129,11 @@ async def serve(r,w):
             rr,other=await asyncio.wait_for(asyncio.open_connection(HOST,port),5)
             hdr=re.sub(rb'(?im)^proxy-authorization:[^\r\n]*\r\n',b'',hdr)
         else:
+            protected_routes[w]=generation()
             host,port,hdr=target(hdr)
             rr,other=await asyncio.wait_for(proxy.tunnel(controller,host,port),22)
-        if w.is_closing() or browser_mode()!=mode: raise ValueError('mode changed')
+            if generation()!=protected_routes[w]: raise ValueError('route changed')
+        if w.is_closing() or browser_mode()!=mode or policy_versions[w]!=generation(MODE): raise ValueError('mode changed')
         if hdr is None:
             w.write(b'HTTP/1.1 200 Connection Established\r\n\r\n')
             await w.drain()
@@ -134,6 +153,8 @@ async def serve(r,w):
     finally:
         for task in tasks: task.cancel()
         if tasks: await asyncio.gather(*tasks,return_exceptions=True)
+        policy_versions.pop(w,None)
+        protected_routes.pop(w,None)
         browser_streams.pop(w,None)
         if other: other.close()
         w.close()
@@ -141,14 +162,35 @@ async def serve(r,w):
 async def main():
     await asyncio.gather(watch_mode(),guard_route(),watch_subscription(),browser_listener())
 
-async def browser_listener():
-    # A browser port conflict must not disable subscription refresh.
-    try:
-        browsers=await asyncio.start_server(serve,HOST,18758)
-    except OSError:
+@contextlib.contextmanager
+def listener_state(value):
+    # macOS reads this lease without probing the port or talking to a stranger.
+    # A crashed process releases its lock, so stale text never means ready.
+    if sys.platform!='darwin':
+        yield
         return
-    async with browsers:
-        await browsers.serve_forever()
+    import fcntl
+    with os.fdopen(os.open(MODE.parent/'gateway.lock',
+                           os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600),'r+b') as lease:
+        fcntl.flock(lease,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        lease.truncate(0)
+        lease.write(value)
+        lease.flush()
+        yield
+
+async def browser_listener(port=18758):
+    try:
+        browsers=await asyncio.start_server(serve,HOST,port)
+    except OSError as exc:
+        # Keep subscription refresh running, but never advertise a foreign listener.
+        if sys.platform!='darwin': return
+        import errno
+        with listener_state(b'conflict' if exc.errno==errno.EADDRINUSE else b'offline'):
+            await asyncio.Future()
+    else:
+        async with browsers:
+            with listener_state(b'ready'):
+                await browsers.serve_forever()
 
 if __name__=='__main__':
     asyncio.run(main())

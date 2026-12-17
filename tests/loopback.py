@@ -49,6 +49,14 @@ class LocalProxy(socketserver.StreamRequestHandler):
             self.wfile.write(b'HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n')
 
 
+class LocalOrigin(socketserver.StreamRequestHandler):
+    def handle(self):
+        self.connection.settimeout(4)
+        if self.rfile.readline().startswith(b'GET '):
+            self.server.calls.append('direct')
+            self.wfile.write(b'HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n')
+
+
 class LocalCore(unittest.TestCase):
     def api(self, path, payload=None):
         conn = http.client.HTTPConnection('127.0.0.1', self.api_port, timeout=4)
@@ -92,35 +100,66 @@ class LocalCore(unittest.TestCase):
             writer.close()
             await writer.wait_closed()
 
-    async def check_toggle(self, folder, proxy):
-        # One running gateway. The ordinary request hits the subscription's
-        # REJECT. The protected one must traverse both loopback hops.
+    async def request(self, port, target):
+        r,w=await asyncio.open_connection('127.0.0.1',port)
+        try:
+            w.write(b'CONNECT '+target+b' HTTP/1.1\r\nHost: '+target+b'\r\n\r\n')
+            reply=await asyncio.wait_for(r.readuntil(b'\r\n\r\n'),4)
+            if b' 200 ' in reply:
+                w.write(b'GET / HTTP/1.1\r\nHost: '+target+b'\r\n\r\n')
+                try: reply=await asyncio.wait_for(r.readline(),4)
+                except ConnectionResetError: reply=b''
+            return reply
+        finally:
+            w.close()
+            await w.wait_closed()
+
+    async def check_toggle(self, folder, proxy, policy):
+        # Keep one gateway alive throughout each on/off/on cycle. A local
+        # origin gives us positive proof of DIRECT independently of REJECT.
         mode = folder/'browser-mode'
+        direct = f'127.0.0.1:{self.origin.server_address[1]}'.encode()
+        handlers = []
+        def accept(reader,writer):
+            handlers.append(asyncio.create_task(gateway.serve(reader,writer)))
+
         with patch.multiple(gateway, MODE=mode, controller=vars(control)):
-            async with await asyncio.start_server(gateway.serve,'127.0.0.1',0) as server:
+            async with await asyncio.start_server(accept,'127.0.0.1',0) as server:
                 port = server.sockets[0].getsockname()[1]
                 for value in ('strict-clash','off','strict-clash'):
                     mode.write_text(value)
-                    proxy.calls.clear()
-                    r,w=await asyncio.open_connection('127.0.0.1',port)
-                    try:
-                        w.write(b'CONNECT blocked.invalid:443 HTTP/1.1\r\nHost: blocked.invalid:443\r\n\r\n')
-                        reply=await asyncio.wait_for(r.readuntil(b'\r\n\r\n'),4)
-                        if b' 200 ' in reply:
-                            w.write(b'GET / HTTP/1.1\r\nHost: blocked.invalid\r\n\r\n')
-                            try: reply=await asyncio.wait_for(r.readline(),4)
-                            except ConnectionResetError: reply=b''
-                        if value=='off':
-                            self.assertNotIn(b'204',reply)
-                            self.assertEqual(proxy.calls,[])
-                        else:
-                            self.assertIn(b'204',reply)
-                            self.assertEqual(proxy.calls,[(b'127.0.0.1:39002',False),(b'blocked.invalid:443',True)])
-                    finally:
-                        w.close()
+                    for target in (direct, b'blocked.invalid:443'):
+                        with self.subTest(policy=policy, browser=value, target=target):
+                            proxy.calls.clear()
+                            self.origin.calls.clear()
+                            reply=await self.request(port,target)
+                            if value=='off' and policy!='global':
+                                self.assertEqual(proxy.calls,[])
+                                if target==direct:
+                                    self.assertIn(b' 200 ',reply)
+                                    self.assertEqual(self.origin.calls,['direct'])
+                                else:
+                                    self.assertFalse(reply.startswith(b'HTTP/1.1 2'))
+                                    self.assertEqual(self.origin.calls,[])
+                            else:
+                                self.assertIn(b' 204 ',reply)
+                                self.assertEqual(self.origin.calls,[])
+                                self.assertEqual(proxy.calls,[(b'127.0.0.1:39002',False),(target,True)])
+                await asyncio.wait_for(asyncio.gather(*handlers),5)
                 mode.unlink()
 
-    def test_fixed_node(self):
+    def test_restore_rule(self):
+        self.fixed_node('rule')
+
+    def test_restore_global(self):
+        self.fixed_node('global')
+
+    def fixed_node(self, original):
+        self.origin = socketserver.ThreadingTCPServer(('127.0.0.1', 0), LocalOrigin)
+        self.origin.calls = []
+        threading.Thread(target=self.origin.serve_forever, daemon=True).start()
+        self.addCleanup(self.origin.server_close)
+        self.addCleanup(self.origin.shutdown)
         proxy = socketserver.ThreadingTCPServer(('127.0.0.1', 0), LocalProxy)
         proxy.calls = []
         threading.Thread(target=proxy.serve_forever, daemon=True).start()
@@ -134,7 +173,7 @@ class LocalCore(unittest.TestCase):
         config = folder/'config.yaml'
         (folder/'residential.json').write_text(json.dumps(dict(
             type='http', server='127.0.0.1', port=39002, username='local', password='fixture')))
-        config.write_text(f"""mode: global
+        config.write_text(f"""mode: {original}
 mixed-port: {self.mixed}
 external-controller: 127.0.0.1:{self.api_port}
 allow-lan: false
@@ -155,6 +194,7 @@ proxy-groups:
   include-all: true
 rules:
 - DOMAIN,blocked.invalid,REJECT
+- DST-PORT,{self.origin.server_address[1]},DIRECT
 - MATCH,原组
 """, encoding='utf8')
         process = subprocess.Popen([str(core), '-d', str(folder), '-f', str(config)],
@@ -167,6 +207,8 @@ rules:
         with patch.multiple(control, call=self.api, RUNTIME=folder, CONFIG=config,
                             PREFERENCE=folder/'residential-mode'):
             self.assertEqual(control.select('read'), 'off')
+            original_rules = self.api('/rules')['rules']
+            original_config = config.read_bytes()
             for policy, expected in [('rule','on'), ('global','global_on|原组')]:
                 self.assertEqual(control.select(policy), expected)
                 db = self.api('/proxies')['proxies']
@@ -176,16 +218,20 @@ rules:
                 self.assertEqual(self.api('/configs')['mode'], 'rule')
                 self.check_path(proxy)
                 asyncio.run(self.check_independent(proxy))
-                if policy=='rule':
-                    asyncio.run(self.check_toggle(folder,proxy))
+                asyncio.run(self.check_toggle(folder,proxy,policy))
             (folder/'browser-mode').write_text('strict-clash')
             self.assertEqual(control.select('off'), 'browser_only')
             self.assertEqual(self.api('/rules')['rules'][0]['proxy'],'REJECT')
             asyncio.run(self.check_independent(proxy))
+            asyncio.run(self.check_toggle(folder,proxy,'browser_only'))
             (folder/'browser-mode').write_text('off')
             self.assertEqual(control.select('refresh'), 'off')
             self.assertEqual(control.select('off'), 'off')
-            self.assertEqual(self.api('/configs')['mode'], 'global')
+            self.assertEqual(self.api('/configs')['mode'], original)
+            self.assertEqual(self.api('/rules')['rules'], original_rules)
+            self.assertEqual(config.read_bytes(), original_config)
+            self.assertFalse((folder/'browser-route.json').exists())
+            self.assertFalse(control.PREFERENCE.exists())
 
 
 if __name__=='__main__':

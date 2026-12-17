@@ -87,6 +87,22 @@ if sys.platform=='win32':
             found.append(r'\\.\pipe\verge-mihomo')
         return found
 
+SERVICE_ROOT=Path('/var/run/clash-verge-service/users')
+
+def unix_endpoint():
+    import stat
+    uid=os.getuid()
+    primary=SERVICE_ROOT/str(uid)/'verge-mihomo.sock'
+    try:
+        info=primary.lstat()
+        endpoint=primary
+    except FileNotFoundError:
+        endpoint=Path(tempfile.gettempdir())/'verge-mihomo.sock'
+        info=endpoint.lstat()
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid!=uid:
+        raise ValueError('untrusted controller')
+    return str(endpoint)
+
 class Local(http.client.HTTPConnection):
     def connect(self):
         if sys.platform=='win32':
@@ -99,13 +115,11 @@ class Local(http.client.HTTPConnection):
                     last=e
             if isinstance(last,OSError) and last.errno in (2,3): raise FileNotFoundError()
             raise last or OSError('Cannot open verge-mihomo pipe')
-        secure=Path('/var/run/clash-verge-service/users')/str(os.getuid())/'verge-mihomo.sock'
-        path=secure if secure.is_socket() else Path(tempfile.gettempdir())/'verge-mihomo.sock'
-        if not path.exists(): raise FileNotFoundError()
-        if not path.is_socket() or path.stat().st_uid!=os.getuid(): raise ValueError()
+        endpoint=unix_endpoint()
         self.sock=socket.socket(socket.AF_UNIX)
         self.sock.settimeout(6)
-        self.sock.connect(str(path))
+        self.sock.connect(endpoint)
+
 def call(path, payload=None):
     c=Local('localhost')
     try:
@@ -355,13 +369,23 @@ def preference():
         return value if value in ('rule','global') else None
     except FileNotFoundError: return None
 
+def private_write(path, value):
+    # No partially-written or temporarily world-readable listener secrets.
+    with tempfile.NamedTemporaryFile('w', encoding='ascii',dir=path.parent,
+                                     delete=False) as out:
+        tmp=Path(out.name)
+        try:
+            out.write(value)
+            out.close()
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
 def remember(policy):
     if policy is None:
         PREFERENCE.unlink(missing_ok=True)
-        return
-    tmp=PREFERENCE.with_suffix('.tmp')
-    tmp.write_text(policy,encoding='ascii')
-    tmp.replace(PREFERENCE)
+    else:
+        private_write(PREFERENCE,policy)
 
 def status(mode,live):
     if not live:
@@ -448,10 +472,7 @@ def apply_action(action):
         raise
     current=call('/configs')['mode'].lower()
     if listener:
-        tmp=entry.with_suffix('.tmp')
-        tmp.write_text(json.dumps(listener),encoding='ascii')
-        if sys.platform!='win32': tmp.chmod(0o600)
-        tmp.replace(entry)
+        private_write(entry,json.dumps(listener))
     else:
         entry.unlink(missing_ok=True)
     if (action=='off' and not result) or action=='browser':
@@ -465,7 +486,39 @@ def mixed_port():
     if not 1<=port<=65535 or port==18758: raise ValueError('invalid mixed port')
     return port
 
+def finish_mac_upgrade():
+    """Only retire the staged legacy helper after Verge has dropped its routes."""
+    import subprocess
+    marker=RUNTIME/'legacy-gateway.pid'
+    if sys.platform!='darwin' or not marker.is_file():
+        return False
+    pid=marker.read_text(encoding='ascii').strip()
+    if not pid.isdecimal() or int(pid)<=1:
+        raise ValueError('invalid upgrade marker')
+    job=f'gui/{os.getuid()}/local.oregon.browser-switch'
+    def launch(*args):
+        return subprocess.run(['/bin/launchctl',*args,job],check=True,timeout=10,
+                              stdout=subprocess.PIPE,stderr=subprocess.DEVNULL).stdout
+    status=launch('print').decode('utf8','replace')
+    if re.search(r'(?m)^\s*pid = '+re.escape(pid)+r'$',status) is None:
+        # The old process already exited, e.g. at logout.
+        marker.unlink(missing_ok=True)
+        return False
+    if any(name in CONFIG.read_text(encoding='utf-8-sig') for name in OLD):
+        return False
+    if select('read')!='off':
+        return False
+    launch('kickstart','-k')
+    marker.unlink(missing_ok=True)
+    return True
+
 if __name__=='__main__':
-    try: result=select(sys.argv[1])
+    try:
+        action=sys.argv[1]
+        if action=='panel' and sys.platform=='darwin':
+            result=select('read')
+            if result=='off': finish_mac_upgrade()
+        else:
+            result=select(action)
     except Exception: result='missing'
     sys.stdout.buffer.write(result.encode('utf-8'))

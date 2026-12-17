@@ -123,19 +123,64 @@ class Browser(unittest.IsolatedAsyncioTestCase):
                 watcher.cancel()
                 await asyncio.gather(watcher,return_exceptions=True)
 
+    async def test_failed_old_check_spares_new_connections(self):
+        self.path.write_text('strict-clash')
+        old,new=MagicMock(),MagicMock()
+        async def failed(*args):
+            gw.protected_routes[new]=gw.generation()
+            raise TimeoutError()
+        with patch.object(gw,'protected_routes',{old:None}), \
+             patch.object(asyncio,'to_thread',failed), \
+             patch.object(asyncio,'sleep',side_effect=[None,asyncio.CancelledError]):
+            with self.assertRaises(asyncio.CancelledError):
+                await gw.guard_route()
+            old.transport.abort.assert_called_once()
+            new.transport.abort.assert_not_called()
+
+    async def test_route_rotation_and_fast_round_trip(self):
+        self.path.write_text('strict-clash')
+        route=self.path.parent/'browser-route.json'
+        route.write_text('old')
+        old,quick,new=MagicMock(),MagicMock(),MagicMock()
+        initial=gw.generation()
+        policy=gw.generation(self.path)
+        route.write_text('replacement')
+        self.path.write_text('off')
+        temp=self.path.with_suffix('.new')
+        temp.write_text('strict-clash')
+        temp.replace(self.path)
+        with patch.object(gw,'browser_streams',dict.fromkeys((old,quick,new),'strict-clash')), \
+             patch.object(gw,'protected_routes',{old:initial,new:gw.generation()}), \
+             patch.object(gw,'policy_versions',{quick:policy,new:gw.generation(self.path)}), \
+             patch.object(asyncio,'sleep',side_effect=[None,asyncio.CancelledError]):
+            with self.assertRaises(asyncio.CancelledError):
+                await gw.watch_mode()
+            old.transport.abort.assert_called_once()
+            quick.transport.abort.assert_called_once()
+            new.transport.abort.assert_not_called()
+
     async def test_blocked_route_never_receives_browser_payload(self):
+        for reason in ('mismatch','timeout','407','rotation'):
+            with self.subTest(reason=reason):
+                await self.blocked_payload(reason)
+
+    async def blocked_payload(self,reason):
         sent=[]
         async def fake_mixed(r,w):
             sent.append(await r.readuntil(b'\r\n\r\n'))
-            w.write(b'HTTP/1.1 200 OK\r\n\r\n')
+            w.write(b'HTTP/1.1 407 Denied\r\n\r\n' if reason=='407' else b'HTTP/1.1 200 OK\r\n\r\n')
             await w.drain()
             sent.append(await r.read())
             w.close()
         self.path.write_text('strict-clash')
         async with await asyncio.start_server(fake_mixed,'127.0.0.1',0) as server:
-            with patch.object(bp,'route',return_value=dict(ENTRY,port=server.sockets[0].getsockname()[1])), \
-                 patch.object(bp,'verified',side_effect=bp.Blocked),patch.object(gw.proxy,'tunnel',bp.tunnel), \
-                 patch.dict(gw.controller,{'call':lambda path:{'connections':[]}}):
+            entry=dict(ENTRY,port=server.sockets[0].getsockname()[1])
+            def connections(path):
+                if reason=='timeout': raise TimeoutError()
+                return {'connections':[]}
+            with patch.object(bp,'route',side_effect=[entry,dict(entry,port=1)]), \
+                 patch.object(bp,'verified',return_value=True,side_effect=bp.Blocked if reason=='mismatch' else None),patch.object(gw.proxy,'tunnel',bp.tunnel), \
+                 patch.dict(gw.controller,{'call':connections}):
                 async with await asyncio.start_server(gw.serve,'127.0.0.1',0) as listener:
                     r,w=await asyncio.open_connection('127.0.0.1',listener.sockets[0].getsockname()[1])
                     w.write(b'GET http://example.invalid/page HTTP/1.1\r\nCookie: secret\r\n\r\n')
@@ -166,6 +211,19 @@ class Firefox(unittest.TestCase):
             self.assertEqual(u.read_text(),user)
             self.assertEqual(p.read_text(),user+'user_pref("network.proxy.type", 5);\n')
             self.assertEqual(json.loads(ff.TRACK.read_text()),{})
+
+    def test_damaged_markers_never_overwrite_preferences(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(ff,'TRACK',Path(tmp)/'track.json'):
+            p,u=Path(tmp)/'prefs.js',Path(tmp)/'user.js'
+            p.write_text(ff.render(ff.PREFS))
+            for text in (ff.BEGIN,ff.END,ff.END+'\n'+ff.BEGIN,(ff.BEGIN+ff.END)*2):
+                u.write_text(text)
+                for enabled in (True,False):
+                    with self.assertRaises(ValueError):
+                        ff.configure(tmp,enabled)
+                    self.assertEqual(u.read_text(),text)
+                    self.assertEqual(p.read_text(),ff.render(ff.PREFS))
+                    self.assertFalse(ff.TRACK.exists())
 
     def test_old_profile(self):
         with tempfile.TemporaryDirectory() as tmp,patch.object(ff,'TRACK',Path(tmp)/'track.json'):
