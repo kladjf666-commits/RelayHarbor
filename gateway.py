@@ -1,5 +1,5 @@
 """Separate the browser compatibility port from the residential outbound."""
-import asyncio, contextlib, ssl, time, urllib.parse, re
+import asyncio, contextlib, os, ssl, sys, time, urllib.parse, re
 HOST='127.0.0.1'
 from pathlib import Path
 import base64, json
@@ -8,7 +8,7 @@ UPSTREAM=18760
 MODE=Path(__file__).with_name('browser-mode')
 browser_streams=set()
 def strict():
-    try: return MODE.read_text().strip()!='auto'
+    try: return MODE.read_text(encoding='utf-8').strip()!='auto'
     except OSError: return True
 
 async def watch_mode():
@@ -31,7 +31,14 @@ async def active():
     if await asyncio.to_thread(selector,'read')!='on': return False
     allowed_until=time.monotonic()+0.75
     return True
-NODE=Path.home()/"Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/oregon-private/node.yaml"
+if sys.platform=='win32':
+    NODE=Path(os.environ.get('APPDATA',''))/"io.github.clash-verge-rev.clash-verge-rev/oregon-private/node.yaml"
+else:
+    NODE=Path.home()/"Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/oregon-private/node.yaml"
+
+def tls_context():
+    if sys.platform=='win32': return ssl.create_default_context()
+    return ssl.create_default_context(cafile='/etc/ssl/cert.pem')
 
 lock=None
 next_check=0
@@ -49,7 +56,7 @@ async def front_tls(host):
         hdr=await r.readuntil(b'\r\n\r\n')
         if hdr.split(b' ',2)[1]!=b'200': return False
         # Conduct only a TLS handshake. No page fetch, cookies or user data.
-        ctx=ssl.create_default_context(cafile="/etc/ssl/cert.pem")
+        ctx=tls_context()
         objin,objout=ssl.MemoryBIO(),ssl.MemoryBIO()
         tls=ctx.wrap_bio(objin,objout,server_hostname=host)
         while True:
@@ -166,7 +173,7 @@ async def residential(reader,writer,hdr):
     if kind=='socks5':
         return await socks(reader,writer,hdr,user,password)
     if kind=='https':
-        ctx=ssl.create_default_context(cafile='/etc/ssl/cert.pem')
+        ctx=tls_context()
         if hasattr(writer,'start_tls'):
             await writer.start_tls(ctx,server_hostname=host)
         else:
@@ -212,8 +219,8 @@ async def serve(r,w,chain=False):
         else:
             browser_streams.add(w)
             if strict():
-                # Bound exclusively to the selected proxy, never to rules or DIRECT.
-                rr,other=await local(18763)
+                # Follow Clash's current mode (rule or global) without direct fallback.
+                rr,other=await local(FRONT)
             else:
                 try:
                     rr,other=await local(FRONT)
