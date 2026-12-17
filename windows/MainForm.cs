@@ -5,7 +5,6 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
-using System.IO.Pipes;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
@@ -122,254 +121,6 @@ namespace RelayHarbor
         }
     }
 
-    internal static class MihomoClient
-    {
-        private const string GroupName = "住宅助手 · 规则出口";
-        private const string RelayName = "住宅助手 · 中转";
-        private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
-
-        private static List<string> FindPipeNames()
-        {
-            List<string> result = new List<string>();
-            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            // 1. Check active pipes matching verge-mihomo*
-            try
-            {
-                string[] active = Directory.GetFiles(@"\\.\pipe\", "verge-mihomo*");
-                Array.Sort(active, StringComparer.OrdinalIgnoreCase);
-                foreach (string full in active)
-                {
-                    string name = full.StartsWith(@"\\.\pipe\", StringComparison.OrdinalIgnoreCase)
-                        ? full.Substring(9)
-                        : Path.GetFileName(full);
-                    if (!string.IsNullOrEmpty(name) && seen.Add(name))
-                    {
-                        result.Add(name);
-                    }
-                }
-            }
-            catch { }
-
-            // 2. Fallback to default name if enumeration failed
-            if (seen.Add("verge-mihomo")) result.Add("verge-mihomo");
-            return result;
-        }
-
-        private static Dictionary<string, object> Call(string path, string choice)
-        {
-            Exception lastErr = null;
-            foreach (string pipeName in FindPipeNames())
-            {
-                try
-                {
-                    return CallPipe(pipeName, path, choice);
-                }
-                catch (Exception ex)
-                {
-                    lastErr = ex;
-                }
-            }
-            throw lastErr ?? new IOException("No verge-mihomo pipe found");
-        }
-
-        private static Dictionary<string, object> CallPipe(string pipeName, string path, string choice)
-        {
-            using (NamedPipeClientStream pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut))
-            {
-                pipe.Connect(1000);
-                string method = choice == null ? "GET" : "PUT";
-                byte[] bodyBytes = choice == null ? null : Utf8NoBom.GetBytes(
-                    new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "name", choice } }));
-
-                StringBuilder req = new StringBuilder();
-                req.Append(method).Append(' ').Append(path).Append(" HTTP/1.1\r\n");
-                req.Append("Host: localhost\r\n");
-                req.Append("Connection: close\r\n");
-                if (bodyBytes != null)
-                {
-                    req.Append("Content-Type: application/json\r\n");
-                    req.Append("Content-Length: ").Append(bodyBytes.Length).Append("\r\n");
-                }
-                req.Append("\r\n");
-
-                byte[] headerBytes = Encoding.ASCII.GetBytes(req.ToString());
-                pipe.Write(headerBytes, 0, headerBytes.Length);
-                if (bodyBytes != null)
-                {
-                    pipe.Write(bodyBytes, 0, bodyBytes.Length);
-                }
-                pipe.Flush();
-
-                byte[] raw;
-                using (MemoryStream ms = new MemoryStream())
-                {
-                    byte[] buf = new byte[4096];
-                    int read;
-                    while ((read = pipe.Read(buf, 0, buf.Length)) > 0)
-                    {
-                        ms.Write(buf, 0, read);
-                    }
-                    raw = ms.ToArray();
-                }
-
-                int sep = IndexOfHeaderEnd(raw);
-                if (sep < 0) throw new IOException("Invalid HTTP response");
-
-                string headText = Encoding.ASCII.GetString(raw, 0, sep);
-                string[] lines = headText.Split(new[] { "\r\n" }, StringSplitOptions.None);
-                if (lines.Length == 0) throw new IOException("Empty HTTP status");
-
-                string[] statusParts = lines[0].Split(' ');
-                if (statusParts.Length < 2) throw new IOException("Malformed HTTP status");
-                int statusCode = int.Parse(statusParts[1]);
-                if (statusCode != 200 && statusCode != 204) throw new IOException("Unexpected status " + statusCode);
-
-                if (choice != null || statusCode == 204) return null;
-
-                bool chunked = false;
-                for (int i = 1; i < lines.Length; i++)
-                {
-                    if (lines[i].StartsWith("Transfer-Encoding:", StringComparison.OrdinalIgnoreCase) &&
-                        lines[i].IndexOf("chunked", StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        chunked = true;
-                    }
-                }
-
-                int bodyStart = sep + 4;
-                byte[] respBody;
-                if (chunked)
-                {
-                    respBody = DecodeChunked(raw, bodyStart);
-                }
-                else
-                {
-                    respBody = new byte[raw.Length - bodyStart];
-                    Buffer.BlockCopy(raw, bodyStart, respBody, 0, respBody.Length);
-                }
-
-                string json = Utf8NoBom.GetString(respBody);
-                return new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
-            }
-        }
-
-        private static int IndexOfHeaderEnd(byte[] data)
-        {
-            for (int i = 0; i <= data.Length - 4; i++)
-            {
-                if (data[i] == 13 && data[i + 1] == 10 && data[i + 2] == 13 && data[i + 3] == 10)
-                    return i;
-            }
-            return -1;
-        }
-
-        private static byte[] DecodeChunked(byte[] data, int offset)
-        {
-            using (MemoryStream ms = new MemoryStream())
-            {
-                int pos = offset;
-                while (pos < data.Length)
-                {
-                    int lineEnd = -1;
-                    for (int i = pos; i <= data.Length - 2; i++)
-                    {
-                        if (data[i] == 13 && data[i + 1] == 10) { lineEnd = i; break; }
-                    }
-                    if (lineEnd < 0) break;
-                    string sizeText = Encoding.ASCII.GetString(data, pos, lineEnd - pos).Trim();
-                    int semi = sizeText.IndexOf(';');
-                    if (semi >= 0) sizeText = sizeText.Substring(0, semi);
-                    int size = Convert.ToInt32(sizeText, 16);
-                    pos = lineEnd + 2;
-                    if (size == 0) break;
-                    if (pos + size > data.Length) size = data.Length - pos;
-                    ms.Write(data, pos, size);
-                    pos += size + 2;
-                }
-                return ms.ToArray();
-            }
-        }
-
-        public static string Select(string action)
-        {
-            try
-            {
-                string path = "/proxies/" + Uri.EscapeDataString(GroupName);
-                Dictionary<string, object> data = Call(path, null);
-                if (data == null || !data.ContainsKey("all") || !data.ContainsKey("now")) return "missing";
-
-                ArrayList all = data["all"] as ArrayList;
-                string now = data["now"] as string;
-                if (all == null || all.Count != 2 || now == null) return "missing";
-
-                string upstream = all[0] as string;
-                string relay = all[1] as string;
-                if (relay != RelayName || (now != upstream && now != relay)) return "missing";
-
-                Dictionary<string, object> cfg = Call("/configs", null);
-                string mode = cfg != null && cfg.ContainsKey("mode") ? (cfg["mode"] as string) : null;
-                if (mode == null) return "mode";
-                string lowerMode = mode.ToLowerInvariant();
-                if (lowerMode != "rule" && lowerMode != "global") return "mode";
-
-                if (lowerMode == "global")
-                {
-                    string gpath = "/proxies/GLOBAL";
-                    Dictionary<string, object> gdata = Call(gpath, null);
-                    ArrayList gall = gdata != null && gdata.ContainsKey("all") ? (gdata["all"] as ArrayList) : null;
-                    string gnow = gdata != null && gdata.ContainsKey("now") ? (gdata["now"] as string) : null;
-                    if (gall == null || gnow == null || !gall.Contains(GroupName) || !gall.Contains(upstream)) return "missing";
-
-                    if (action == "on")
-                    {
-                        Call(path, relay);
-                        Call(gpath, GroupName);
-                        Dictionary<string, object> v1 = Call(path, null);
-                        Dictionary<string, object> v2 = Call(gpath, null);
-                        if (v1 == null || v2 == null ||
-                            !string.Equals(v1["now"] as string, relay, StringComparison.Ordinal) ||
-                            !string.Equals(v2["now"] as string, GroupName, StringComparison.Ordinal))
-                            return "missing";
-                        return "global_on";
-                    }
-                    if (action == "off")
-                    {
-                        Call(path, upstream);
-                        if (gnow == GroupName || gnow == RelayName)
-                        {
-                            Call(gpath, upstream);
-                        }
-                        Dictionary<string, object> v1 = Call(path, null);
-                        Dictionary<string, object> v2 = Call(gpath, null);
-                        string v2now = v2 != null ? (v2["now"] as string) : null;
-                        if (v1 == null || v2 == null ||
-                            !string.Equals(v1["now"] as string, upstream, StringComparison.Ordinal) ||
-                            v2now == GroupName || v2now == RelayName)
-                            return "missing";
-                        return "global_off";
-                    }
-                    return (now == relay && (gnow == GroupName || gnow == RelayName)) ? "global_on" : "global_off";
-                }
-
-                if (action == "on" || action == "off")
-                {
-                    string target = action == "on" ? relay : upstream;
-                    Call(path, target);
-                    Dictionary<string, object> verify = Call(path, null);
-                    if (verify == null || !string.Equals(verify["now"] as string, target, StringComparison.Ordinal))
-                        return "missing";
-                    return action;
-                }
-                return now == relay ? "on" : "off";
-            }
-            catch
-            {
-                return "missing";
-            }
-        }
-    }
-
     internal class MainForm : Form
     {
         private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
@@ -422,7 +173,7 @@ namespace RelayHarbor
             BuildUi();
             RestoreFields();
             ShowPolicy();
-            SyncState("read");
+            Shown += delegate { SyncState("read"); };
 
             _pollTimer = new System.Windows.Forms.Timer();
             _pollTimer.Interval = 5000;
@@ -542,7 +293,7 @@ namespace RelayHarbor
 
             _policyCombo = new ComboBox();
             _policyCombo.DropDownStyle = ComboBoxStyle.DropDownList;
-            _policyCombo.Items.AddRange(new object[] { "前置断网 → 自动直连", "前置断网 → 同步断网" });
+            _policyCombo.Items.AddRange(new object[] { "Clash 离线 → 自动直连", "Clash 离线 → 同步断网" });
             _policyCombo.Location = new Point(240, 464);
             _policyCombo.Size = new Size(280, 28);
             _policyCombo.AccessibleName = "浏览器断网策略";
@@ -630,7 +381,7 @@ namespace RelayHarbor
                 if (File.Exists(_clashGeneratedPath))
                 {
                     string yaml = File.ReadAllText(_clashGeneratedPath, Utf8NoBom);
-                    pending = yaml.IndexOf("browser-strict", StringComparison.Ordinal) < 0;
+                    pending = yaml.IndexOf("residential-global", StringComparison.Ordinal) < 0;
                 }
             }
             catch
@@ -648,21 +399,21 @@ namespace RelayHarbor
             {
                 _statusLabel.Text = _state == "mode"
                     ? "请在 Clash Verge 选择「规则」或「全局」模式"
-                    : "请在 Clash Verge 重新加载订阅配置";
+                    : "请检查 Clash 配置和安装的 Python 控制模块";
                 _statusLabel.ForeColor = Color.FromArgb(196, 102, 0);
             }
             else if (pending)
             {
                 _statusLabel.Text = on
-                    ? "住宅已开启 · 请重载 Clash 配置以启用新版 DNS 和浏览器策略"
-                    : "住宅已关闭 · 请重载 Clash 配置以启用新版 DNS 和浏览器策略";
+                    ? "住宅已开启 · 请重载 Clash 配置以启用新版出口控制"
+                    : "住宅已关闭 · 请重载 Clash 配置以启用新版出口控制";
                 _statusLabel.ForeColor = Color.FromArgb(196, 102, 0);
             }
             else if (isGlobal)
             {
                 _statusLabel.Text = on
-                    ? "已开启（全局） · 全部流量 → Clash 节点 → 住宅 IP"
-                    : "已关闭（全局） · 全部流量 → Clash 节点";
+                    ? "已开启（全局） · Clash 接管的 TCP 走住宅 IP"
+                    : "已关闭（全局） · 使用 Clash 的 GLOBAL 选择";
                 _statusLabel.ForeColor = on
                     ? Color.FromArgb(0, 103, 192)
                     : Color.FromArgb(100, 100, 100);
@@ -676,6 +427,31 @@ namespace RelayHarbor
                     ? Color.FromArgb(0, 103, 192)
                     : Color.FromArgb(100, 100, 100);
             }
+        }
+
+        // Run the same selector transaction as the macOS UI and the gateway.
+        private string SelectExit(string action)
+        {
+            try
+            {
+                string python = File.ReadAllText(Path.Combine(_runtimeDir, "python.path"), Utf8NoBom).Trim();
+                string control = Path.Combine(_runtimeDir, "control.py");
+                if (!Path.IsPathRooted(python) || !File.Exists(python)) return "missing";
+                ProcessStartInfo info = new ProcessStartInfo(python, "-I \"" + control + "\" " + action);
+                info.UseShellExecute = false;
+                info.CreateNoWindow = true;
+                info.RedirectStandardOutput = true;
+                using (Process child = Process.Start(info))
+                {
+                    if (!child.WaitForExit(8000))
+                    {
+                        child.Kill();
+                        return "missing";
+                    }
+                    return child.ExitCode == 0 ? child.StandardOutput.ReadToEnd().Trim() : "missing";
+                }
+            }
+            catch { return "missing"; }
         }
 
         private void SyncState(string action)
@@ -703,12 +479,12 @@ namespace RelayHarbor
             if (isChange)
             {
                 _toggle.Enabled = false;
-                _statusLabel.Text = "正在切换 Clash 规则出口…";
+                _statusLabel.Text = "正在切换 Clash 出口…";
             }
 
             ThreadPool.QueueUserWorkItem(delegate
             {
-                string result = MihomoClient.Select(action);
+                string result = SelectExit(action);
                 try
                 {
                     if (!IsDisposed && IsHandleCreated)
@@ -873,8 +649,8 @@ namespace RelayHarbor
             _suppressEdit = false;
 
             _explainLabel.Text = strict
-                ? "按 Clash 当前模式分流，前置或 Clash 失联时不回退直连。"
-                : "按 Clash 当前模式分流，前置或 Clash 失联时自动改为直连。";
+                ? "按 Clash 当前模式分流，Clash 失联时不回退直连。"
+                : "按 Clash 当前模式分流，仅本地入口不可用时自动直连。";
         }
 
         private void OnPolicyChanged()

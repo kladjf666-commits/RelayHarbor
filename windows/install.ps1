@@ -75,7 +75,7 @@ New-Item -ItemType Directory -Path $backup -Force | Out-Null
 Write-Host "备份位置 $backup"
 
 Copy-Item -Path $vergeScript -Destination (Join-Path $backup 'Script.js') -Force
-foreach ($f in @('control.py', 'switch.py')) {
+foreach ($f in @('control.py', 'switch.py', 'python.path')) {
     $p = Join-Path $runtime $f
     if (Test-Path $p) {
         Copy-Item -Path $p -Destination (Join-Path $backup $f) -Force
@@ -96,6 +96,8 @@ Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
     Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
 }
 
+# The UI uses this interpreter to share the gateway's selector logic.
+[System.IO.File]::WriteAllText((Join-Path $runtime 'python.path'), $pythonExe, (New-Object System.Text.UTF8Encoding($false)))
 # Copy runtime files & GUI
 Copy-Item -Path (Join-Path $repoRoot 'control.py') -Destination (Join-Path $runtime 'control.py') -Force
 Copy-Item -Path (Join-Path $repoRoot 'gateway.py') -Destination $switchPath -Force
@@ -152,5 +154,5 @@ if ($DesktopShortcut) {
     Write-Host "已创建桌面快捷方式：$desktopLnk"
 }
 
-Write-Host '安装完成。请在 Clash Verge 中重新加载配置，使用规则模式。'
+Write-Host '安装完成。请在 Clash Verge 中重新加载配置，使用规则或全局模式。'
 Write-Host "可从开始菜单打开「住宅 IP 助手」，或直接运行：$installedExe"

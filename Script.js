@@ -1,54 +1,44 @@
-// Keep each subscription's original selector as the upstream.
+// Leave Clash's mode, DNS and native policy groups under the subscription's control.
 function main(config) {
-  const group = "住宅助手 · 规则出口", relay = "住宅助手 · 中转";
+  const exit = "住宅助手 · 规则出口";
+  const relay = "住宅助手 · 中转";
+  const front = "住宅助手 · 全局前置";
   const groups = config["proxy-groups"] || [];
   const rules = config.rules || [];
-  if (groups.some(g => g.name === group)) return config;
-  const primary = groups.find(g => g.type === "select" &&
-    rules.some(r => r === "MATCH," + g.name || r === "FINAL," + g.name));
+  if (groups.some(g => g.name === exit)) return config;
+  const match = rules.find(r => typeof r === "string" && /^(MATCH|FINAL),/.test(r));
+  const primary = match && groups.find(g => g.name === match.split(",")[1].trim());
+  if (groups.some(g => g.name===front || g.name===relay)) return config;
   if (!primary) return config;
   const upstream = primary.name;
+  const proxies = config.proxies || (config.proxies=[]);
   const listeners = config.listeners || (config.listeners=[]);
-  listeners.push({name:"residential-upstream",type:"http",listen:"127.0.0.1",port:18760,proxy:upstream});
-  (config.proxies || (config.proxies=[])).push({
-    name:relay,type:"http",server:"127.0.0.1",port:18762,udp:false
-  });
-  groups.push({name:group,type:"select",proxies:[upstream,relay],hidden:true});
-  // DNS follows the same selector as proxied connections. Bootstrap only
-  // proxy hosts separately so that a node never depends on its own tunnel.
-  const localDNS = ["https://223.5.5.5/dns-query#DIRECT","https://223.6.6.6/dns-query#DIRECT"];
-  const remoteDNS = ["https://1.1.1.1/dns-query#"+group,"https://8.8.8.8/dns-query#"+group];
-  const dns = config.dns || (config.dns={});
-  delete dns["fallback-filter"];
-  delete dns["proxy-server-nameserver-policy"];
-  Object.assign(dns, {
-    enable:true, "enhanced-mode":"fake-ip","prefer-h3":false,
-    "default-nameserver":["223.5.5.5","223.6.6.6"],
-    "proxy-server-nameserver":localDNS.slice(),
-    "direct-nameserver":localDNS.slice(),
-    "direct-nameserver-follow-policy":false,
-    "respect-rules":true,
-    "nameserver-policy":{"geosite:cn":localDNS.slice(),"+.cn":localDNS.slice(),
-      "+.lan":["system"],"+.local":["system"],"+.home.arpa":["system"]},
-    nameserver:remoteDNS, fallback:[]
-  });
-  listeners.push({name:"browser-strict",type:"http",listen:"127.0.0.1",port:18763,proxy:group});
-  listeners.push({name:"browser-direct",type:"http",listen:"127.0.0.1",port:18761,proxy:"DIRECT"});
-  // The private listener goes straight to the existing group, never back into the chain.
-  const result = ["IN-NAME,residential-upstream," + upstream,
-    "IN-NAME,browser-strict,"+group,"IN-NAME,browser-direct,DIRECT"];
-  for (const rule of rules) {
-    if (typeof rule !== "string") {result.push(rule); continue;}
-    const fields = rule.split(",");
-    const index = fields.length - (fields[fields.length-1] === "no-resolve" ? 2 : 1);
-    if (rule === "GEOIP,CN,DIRECT") result.push("GEOSITE,cn,DIRECT");
-    if (fields[index] !== upstream) { result.push(rule); continue; }
-    fields[index]=group;
-    result.push(fields.join(","));
-    // If Mihomo skips a non-UDP proxy, don't let the packet fall through to DIRECT.
-    fields[index]="REJECT";
-    result.push(fields.join(","));
+  // Keep a separate route to the selected GLOBAL node, without recursing into GLOBAL.
+  const choices = Array.from(new Set([upstream, ...groups.map(g=>g.name),
+    ...proxies.map(p=>p.name), "DIRECT", "REJECT"].filter(n=>n && n!=="GLOBAL")));
+  // An include-all group must never dial the local relay as its own first hop.
+  for (const g of groups) {
+    if (g["include-all"] || g["include-all-proxies"]) {
+      g["exclude-filter"] = [g["exclude-filter"], "^"+relay+"$"].filter(Boolean).join("|");
+    }
   }
-  config.rules=result;
+  const saved = {name:front,type:"select",proxies:choices};
+  const providers = Object.keys(config["proxy-providers"] || {});
+  if (providers.length) saved.use=providers;
+  groups.push(saved, {name:exit,type:"select",proxies:[upstream,relay],hidden:true});
+  proxies.push({name:relay,type:"http",server:"127.0.0.1",port:18762,udp:false});
+  for (const [name,port,proxy] of [
+    ["residential-upstream",18760,upstream],
+    ["residential-global",18763,front]
+  ]) listeners.push({name,type:"http",listen:"127.0.0.1",port,proxy});
+
+  config.rules=rules.map(rule=>{
+    if (typeof rule!=="string") return rule;
+    const fields=rule.split(",");
+    const i=fields.length-(fields[fields.length-1].trim()==="no-resolve"?2:1);
+    if (i<1 || fields[i].trim()!==upstream || fields[0]==="SUB-RULE") return rule;
+    fields[i]=exit;
+    return fields.join(",");
+  });
   return config;
 }

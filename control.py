@@ -1,4 +1,4 @@
-"""Read or select one local Mihomo group. No external HTTP connections."""
+"""Shared macOS/Windows controller. Only local Mihomo IPC, no network probes."""
 import http.client, io, json, os, socket, sys, tempfile, urllib.parse
 from pathlib import Path
 GROUP='住宅助手 · 规则出口'
@@ -21,6 +21,12 @@ if sys.platform=='win32':
     _k32.CloseHandle.restype=wintypes.BOOL
 
     class _PipeReader(io.RawIOBase):
+        # HTTPConnection closes its socket before a Connection: close response
+        # body is read. Keep the pipe alive until HTTPResponse closes this reader.
+        def close(self):
+            if not self.closed:
+                self._sock._release()
+            super().close()
         def __init__(self,sock): self._sock=sock
         def readable(self): return True
         def readinto(self,b):
@@ -43,6 +49,7 @@ if sys.platform=='win32':
                 h=_k32.CreateFileW(path,0xC0000000,0,None,3,0,None)
                 if h and h!=_INVALID_HANDLE:
                     self._h=h
+                    self._refs=1
                     return
                 err=ctypes.get_last_error()
                 if err!=231 or not _k32.WaitNamedPipeW(path,1000):
@@ -59,16 +66,20 @@ if sys.platform=='win32':
                 if written.value==0: raise OSError('Short write on named pipe')
                 total+=written.value
         def makefile(self,mode='rb',buffering=-1):
+            self._refs+=1
             return io.BufferedReader(_PipeReader(self))
         def close(self):
-            if getattr(self,'_h',None):
+            self._release()
+        def _release(self):
+            self._refs-=1
+            if self._refs==0 and self._h:
                 _k32.CloseHandle(self._h)
                 self._h=None
 
     def _win_pipes():
         found=[]
         try:
-            for name in sorted(os.listdir(r'\\.\pipe\\')):
+            for name in sorted(os.listdir('\\\\.\\pipe\\')):
                 if name.lower().startswith('verge-mihomo'):
                     found.append('\\\\.\\pipe\\'+name)
         except OSError:
@@ -87,9 +98,11 @@ class Local(http.client.HTTPConnection):
                     return
                 except OSError as e:
                     last=e
+            if isinstance(last,OSError) and last.errno in (2,3): raise FileNotFoundError()
             raise last or OSError('Cannot open verge-mihomo pipe')
         secure=Path('/var/run/clash-verge-service/users')/str(os.getuid())/'verge-mihomo.sock'
         path=secure if secure.is_socket() else Path(tempfile.gettempdir())/'verge-mihomo.sock'
+        if not path.exists(): raise FileNotFoundError()
         if not path.is_socket() or path.stat().st_uid!=os.getuid(): raise ValueError()
         self.sock=socket.socket(socket.AF_UNIX)
         self.sock.settimeout(1)
@@ -101,37 +114,85 @@ def call(path, choice=None):
         else: c.request('PUT',path,json.dumps({'name':choice}).encode(),{'Content-Type':'application/json','Connection':'close'})
         resp=c.getresponse()
         if resp.status not in (200,204): raise ValueError()
-        return json.loads(resp.read()) if choice is None else None
+        with resp:
+            return json.loads(resp.read()) if choice is None else None
     finally: c.close()
+
+FRONT='住宅助手 · 全局前置'
+GLOBAL='GLOBAL'
+
+def path(name):
+    return '/proxies/'+urllib.parse.quote(name,safe='')
+
+def group(name):
+    data=call(path(name))
+    if data['now'] not in data['all']: raise ValueError('invalid selector')
+    return data
+
+def mode():
+    return call('/configs')['mode'].lower()
+
 def select(action):
-    path='/proxies/'+urllib.parse.quote(GROUP)
-    data=call(path)
-    upstream,relay=data['all']
-    if relay!=RELAY or data['now'] not in data['all']: raise ValueError()
-    mode=call('/configs')['mode'].lower()
-    if mode not in ('rule','global'): return 'mode'
-    if mode=='global':
-        gpath='/proxies/GLOBAL'
-        gdata=call(gpath)
-        if GROUP not in gdata['all'] or upstream not in gdata['all']: raise ValueError()
+    """Only explicit toggles write selectors. Reading status never changes Clash."""
+    current=mode()
+    if current not in ('rule','global'): return 'mode'
+    rule=group(GROUP)
+    primary,relay=rule['all']
+    if relay!=RELAY: raise ValueError('unexpected exit selector')
+    if action=='read' and current=='rule':
+        return 'on' if rule['now']==RELAY else 'off'
+    glob=group(GLOBAL)
+    original=glob['now']
+    wrapped=original in (GROUP,RELAY)
+    if action=='read':
+        return 'global_on' if rule['now']==RELAY and wrapped else 'global_off'
+    if action not in ('on','off'): raise ValueError('unknown action')
+
+    # Arm both routes once so changing modes works even after the GUI quits.
+    # GLOBAL has its own selector. Never overwrite a user's new manual choice on off.
+    front=group(FRONT)
+    undo=[]
+    def choose(name,data,target):
+        if data['now']==target: return
+        if target not in data['all']: raise ValueError('unavailable node')
+        undo.append((name,target,data['now']))
+        call(path(name),target)
+        if group(name)['now']!=target: raise ValueError('switch failed')
+    try:
         if action=='on':
-            call(path,relay)
-            call(gpath,GROUP)
-            if call(path)['now']!=relay or call(gpath)['now']!=GROUP: raise ValueError()
-            return 'on'
-        if action=='off':
-            call(path,upstream)
-            if gdata['now'] in (GROUP,RELAY):
-                call(gpath,upstream)
-            if call(path)['now']!=upstream or call(gpath)['now'] in (GROUP,RELAY): raise ValueError()
-            return 'off'
-        return 'on' if (data['now']==relay and gdata['now'] in (GROUP,RELAY)) else 'off'
-    if action in ('on','off'):
-        name=relay if action=='on' else upstream
-        call(path,name)
-        if call(path)['now']!=name: raise ValueError()
-        return action
-    return 'on' if data['now']==relay else 'off'
+            if not wrapped and original!=FRONT:
+                choose(FRONT,front,original)
+            choose(GROUP,rule,RELAY)
+            choose(GLOBAL,glob,GROUP)
+        else:
+            if wrapped:
+                prior=front['now']
+                choose(GLOBAL,glob,prior if prior in glob['all'] else primary)
+            choose(GROUP,rule,primary)
+        return select('read')
+    except Exception:
+        for name,target,old in reversed(undo):
+            try:
+                if group(name)['now']==target: call(path(name),old)
+            except Exception:
+                pass
+        raise
+
+def upstream():
+    state=select('read')
+    if state=='on': return 18760
+    if state=='global_on':
+        # A fresh GLOBAL often starts at DIRECT. Remember it for restoration
+        # but use the subscription's proxy as the first hop in that case.
+        return 18760 if group(FRONT)['now'] in ('DIRECT','REJECT') else 18763
+    raise ValueError('residential exit inactive')
+
+def mixed_port():
+    port=int(call('/configs')['mixed-port'])
+    if not 1<=port<=65535 or port in (18758,18760,18762,18763):
+        raise ValueError('invalid mixed port')
+    return port
+
 if __name__=='__main__':
     try: print(select(sys.argv[1]))
     except Exception: print('missing')

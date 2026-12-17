@@ -1,10 +1,8 @@
 """Separate the browser compatibility port from the residential outbound."""
-import asyncio, contextlib, os, ssl, sys, time, urllib.parse, re
+import asyncio, contextlib, os, ssl, sys, urllib.parse, re
 HOST='127.0.0.1'
 from pathlib import Path
 import base64, json
-FRONT=7897
-UPSTREAM=18760
 MODE=Path(__file__).with_name('browser-mode')
 browser_streams=set()
 def strict():
@@ -12,25 +10,16 @@ def strict():
     except OSError: return True
 
 async def watch_mode():
-    global next_check
     previous=strict()
     while True:
         await asyncio.sleep(.2)
         current=strict()
         if previous!=current:
             previous=current
-            next_check=0
             for stream in tuple(browser_streams): stream.transport.abort()
 
 import runpy
-selector=runpy.run_path(str(Path(__file__).with_name("control.py")))["select"]
-allowed_until=0
-async def active():
-    global allowed_until
-    if time.monotonic()<allowed_until: return True
-    if await asyncio.to_thread(selector,'read')!='on': return False
-    allowed_until=time.monotonic()+0.75
-    return True
+controller=runpy.run_path(str(Path(__file__).with_name("control.py")))
 if sys.platform=='win32':
     NODE=Path(os.environ.get('APPDATA',''))/"io.github.clash-verge-rev.clash-verge-rev/oregon-private/node.yaml"
 else:
@@ -40,58 +29,8 @@ def tls_context():
     if sys.platform=='win32': return ssl.create_default_context()
     return ssl.create_default_context(cafile='/etc/ssl/cert.pem')
 
-lock=None
-next_check=0
-online=True
-
 async def local(port):
     return await asyncio.wait_for(asyncio.open_connection(HOST,port),1)
-
-async def front_tls(host):
-    try: r,w=await local(UPSTREAM)
-    except OSError: r,w=await local(FRONT)
-    try:
-        w.write(('CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\n\r\n'%(host,host)).encode())
-        await w.drain()
-        hdr=await r.readuntil(b'\r\n\r\n')
-        if hdr.split(b' ',2)[1]!=b'200': return False
-        # Conduct only a TLS handshake. No page fetch, cookies or user data.
-        ctx=tls_context()
-        objin,objout=ssl.MemoryBIO(),ssl.MemoryBIO()
-        tls=ctx.wrap_bio(objin,objout,server_hostname=host)
-        while True:
-            try:
-                tls.do_handshake()
-                return True
-            except ssl.SSLWantReadError:
-                w.write(objout.read())
-                await w.drain()
-                data=await r.read(16384)
-                if not data: return False
-                objin.write(data)
-    finally:
-        w.close()
-
-async def reachable(host):
-    try: return await asyncio.wait_for(front_tls(host),5)
-    except Exception: return False
-
-async def use_proxy():
-    global next_check,online
-    async with lock:
-        if time.monotonic()<next_check: return online
-        # A successful connection to either independent host keeps the proxy.
-        tasks=[asyncio.create_task(reachable(h)) for h in ('www.apple.com','www.cloudflare.com')]
-        try:
-            online=False
-            for finished in asyncio.as_completed(tasks):
-                if await finished:
-                    online=True
-                    break
-        finally:
-            for task in tasks: task.cancel()
-        next_check=time.monotonic()+(25 if online else 8)
-        return online
 
 async def pump(r,w):
     while True:
@@ -201,7 +140,6 @@ async def residential(reader,writer,hdr):
     return response
 
 async def serve(r,w,chain=False):
-    global next_check
     other=None
     sent=False
     tasks=[]
@@ -210,30 +148,23 @@ async def serve(r,w,chain=False):
         if not re.match(rb'^(CONNECT [^ ]+|[A-Z]+ http://[^ ]+) HTTP/1\.[01]\r\n',hdr):raise ValueError()
         if chain:
             # Only Clash-selected proxy traffic arrives here. No direct fallback.
-            if not hdr.startswith(b'CONNECT ') or not await active(): raise ValueError()
-            rr,other=await local(UPSTREAM)
+            if not hdr.startswith(b'CONNECT '): raise ValueError()
+            port=await asyncio.to_thread(controller['upstream'])
+            rr,other=await local(port)
             response=await asyncio.wait_for(residential(rr,other,hdr),45)
             w.write(response)
             await w.drain()
             sent=True
         else:
             browser_streams.add(w)
-            if strict():
-                # Follow Clash's current mode (rule or global) without direct fallback.
-                rr,other=await local(FRONT)
-            else:
-                try:
-                    rr,other=await local(FRONT)
-                except (OSError,asyncio.TimeoutError):
-                    next_check=0
-                    if strict(): raise ValueError()
-                    rr,other,hdr=await raw_direct(hdr)
-                else:
-                    if not await use_proxy():
-                        other.close()
-                        if strict(): raise ValueError()
-                        # Avoid TUN intercepting and re-proxying the fallback.
-                        rr,other=await local(18761)
+            # Never use a failed web probe or a rejected request to bypass Clash.
+            # Only a missing local Clash endpoint permits the opt-in fallback.
+            try:
+                port=await asyncio.to_thread(controller['mixed_port'])
+                rr,other=await local(port)
+            except (FileNotFoundError,ConnectionRefusedError):
+                if strict(): raise
+                rr,other,hdr=await raw_direct(hdr)
                 if strict(): raise ValueError()
         if not sent:
             if hdr is None:
@@ -260,12 +191,11 @@ async def serve(r,w,chain=False):
         w.close()
 
 async def main():
-    global lock
-    lock=asyncio.Lock()
     async def outbound(r,w):
         await serve(r,w,True)
     browsers=await asyncio.start_server(serve,HOST,18758)
     relay=await asyncio.start_server(outbound,HOST,18762)
     async with browsers, relay:
         await asyncio.gather(browsers.serve_forever(),relay.serve_forever(),watch_mode())
-asyncio.run(main())
+if __name__=='__main__':
+    asyncio.run(main())

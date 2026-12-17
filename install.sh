@@ -44,4 +44,4 @@ launchctl bootout "$domain/$label" 2>/dev/null || true
 mv "$agent.new" "$agent"
 launchctl bootstrap "$domain" "$agent"
 ln -sfn "$PWD/build/$app" "$HOME/Applications/$app"
-echo "安装完成。请在 Clash Verge 中重新加载配置，使用规则模式。"
+echo "安装完成。请在 Clash Verge 中重新加载配置，使用规则或全局模式。"

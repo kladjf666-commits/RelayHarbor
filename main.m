@@ -24,21 +24,23 @@
 }
 -(void)render {
  NSString *generated=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash-verge.yaml"];
- BOOL pending=![[NSString stringWithContentsOfFile:generated encoding:NSUTF8StringEncoding error:nil] containsString:@"browser-strict"];
- BOOL on=[state isEqual:@"on"];
- BOOL ready=on||[state isEqual:@"off"];
+ BOOL pending=![[NSString stringWithContentsOfFile:generated encoding:NSUTF8StringEncoding error:nil] containsString:@"residential-global"];
+ BOOL global=[state hasPrefix:@"global_"];
+ BOOL on=[state isEqual:@"on"]||[state isEqual:@"global_on"];
+ BOOL ready=on||[state isEqual:@"off"]||[state isEqual:@"global_off"];
  toggle.state=on?NSControlStateValueOn:NSControlStateValueOff;
  toggle.enabled=!busy&&ready&&(on||(!dirty&&saved!=nil));
  status.stringValue=on?@"已开启   ·   代理规则 → Clash 节点 → 住宅 IP":@"已关闭   ·   使用订阅原有节点";
- if(!ready)status.stringValue=[state isEqual:@"mode"]?@"请在 Clash Verge 选择「规则」模式":@"请在 Clash Verge 重新加载订阅配置";
- if(pending&&ready)status.stringValue=on?@"住宅已开启 · 请重载 Clash 配置以启用新版 DNS 和浏览器策略":@"住宅已关闭 · 请重载 Clash 配置以启用新版 DNS 和浏览器策略";
+ if(global)status.stringValue=on?@"已开启（全局） · Clash 接管的 TCP 走住宅 IP":@"已关闭（全局） · 使用 Clash 的 GLOBAL 选择";
+ if(!ready)status.stringValue=[state isEqual:@"mode"]?@"请在 Clash Verge 选择「规则」或「全局」模式":@"请在 Clash Verge 重新加载订阅配置";
+ if(pending&&ready)status.stringValue=on?@"住宅已开启 · 请重载 Clash 配置以启用新版出口控制":@"住宅已关闭 · 请重载 Clash 配置以启用新版出口控制";
  status.textColor=ready&&!pending?(on?NSColor.systemBlueColor:NSColor.secondaryLabelColor):NSColor.systemOrangeColor;
 }
 -(void)sync:(NSString*)action {
  if(busy){if(![action isEqual:@"read"]){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,200*NSEC_PER_MSEC),dispatch_get_main_queue(),^{[self sync:action];});toggle.enabled=NO;}return;}
  busy=YES;
  BOOL change=![action isEqual:@"read"];
- if(change){toggle.enabled=NO;status.stringValue=@"正在切换 Clash 规则出口…";}
+ if(change){toggle.enabled=NO;status.stringValue=@"正在切换 Clash 出口…";}
  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
    NSTask *task=[NSTask new];task.executableURL=[NSURL fileURLWithPath:@"/usr/bin/python3"];
    task.arguments=@[@"-I",[[NSBundle mainBundle] pathForResource:@"control" ofType:@"py"],action];
@@ -50,7 +52,7 @@
    }
    dispatch_async(dispatch_get_main_queue(),^{
       self->busy=NO;self->state=result;[self render];
-      if(change&&![action isEqual:result]){self->note.stringValue=@"切换未完成，请检查 Clash 配置后重试。";self->note.textColor=NSColor.systemRedColor;}
+      if(change&&![action isEqual:result]&&![result isEqual:[@"global_" stringByAppendingString:action]]){self->note.stringValue=@"切换未完成，请检查 Clash 配置后重试。";self->note.textColor=NSColor.systemRedColor;}
    });
  });
 }
@@ -95,7 +97,7 @@
  NSString *v=[NSString stringWithContentsOfFile:policyPath encoding:NSUTF8StringEncoding error:nil];
  BOOL strict=![[v stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] isEqual:@"auto"];
  [policy selectItemAtIndex:strict?1:0];
- explain.stringValue=strict?@"全部网站走专用代理，含国内网站。前置失联时不回退直连。":@"正常按 Clash 分流，前置失联时改为直连，网站可见本地 IP。";
+ explain.stringValue=strict?@"遵循 Clash 当前模式。Clash 不可用时停止访问。":@"遵循 Clash 当前模式。仅本地入口不可用时直连，可能暴露 IP。";
 }
 -(void)policyChanged:(id)sender {
  NSString *value=policy.indexOfSelectedItem==1?@"strict":@"auto";
@@ -187,7 +189,7 @@
  NSBox *sep=[NSBox new];sep.boxType=NSBoxSeparator;sep.frame=NSMakeRect(28,215,458,1);[win.contentView addSubview:sep];
  [self label:@"浏览器代理" at:28 y:169 size:17];
  policy=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(226,165,264,32) pullsDown:NO];
- [policy addItemsWithTitles:@[@"前置断网 → 自动直连",@"前置断网 → 同步断网"]];
+ [policy addItemsWithTitles:@[@"Clash 离线 → 自动直连",@"Clash 离线 → 同步断网"]];
  policy.target=self;policy.action=@selector(policyChanged:);[policy setAccessibilityLabel:@"浏览器断网策略"];[win.contentView addSubview:policy];
  explain=[self label:@"" at:28 y:130 size:13];[self showPolicy];
  for(int i=0;i<2;i++){
@@ -235,7 +237,7 @@
  reset.frame=NSMakeRect(259,89,110,34);[win.contentView addSubview:reset];
  NSButton *save=[NSButton buttonWithTitle:@"保存配置" target:self action:@selector(save:)];
  save.frame=NSMakeRect(374,89,117,34);save.keyEquivalent=@"\r";[win.contentView addSubview:save];
- [self label:@"适用所有 Clash 规则流量。直连和拦截不变，住宅出口仅支持 TCP。" at:28 y:46 size:12];
+ [self label:@"规则模式沿用订阅分流，全局模式统一出口。住宅代理仅支持 TCP。" at:28 y:46 size:12];
  [self label:@"密码保存在当前用户的本地文件中。关闭窗口后，开关仍然有效。" at:28 y:22 size:12];
  [self addBrowserSettings];[self restore:nil];[self sync:@"read"];
  [NSTimer scheduledTimerWithTimeInterval:5 repeats:YES block:^(NSTimer*t){
