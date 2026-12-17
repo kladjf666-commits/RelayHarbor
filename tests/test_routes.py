@@ -3,7 +3,7 @@ import unittest, json, tempfile
 from pathlib import Path
 from copy import deepcopy
 from unittest.mock import patch
-import control as c
+from shared import control as c
 
 FIXTURE="""mode: global
 profile:

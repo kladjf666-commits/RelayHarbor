@@ -7,8 +7,8 @@ lab=$(mktemp -d)
 trap 'rm -rf "$lab"' EXIT
 export HOME="$lab/home" CFFIXED_USER_HOME="$lab/home" TMPDIR="$lab/tmp"
 mkdir -p "$HOME" "$TMPDIR" "$lab/staged"
-cp control.py browser_proxy.py firefox_prefs.py "$lab/staged/"
-cp gateway.py "$lab/staged/switch.py"
+cp shared/control.py shared/browser_proxy.py macos/firefox_prefs.py "$lab/staged/"
+cp macos/gateway.py "$lab/staged/switch.py"
 clang -fobjc-arc -fblocks -framework Cocoa tests/macos_ui.m -o "$lab/panel-test"
 /usr/bin/python3 -I -B - "$lab" <<'PY'
 from pathlib import Path

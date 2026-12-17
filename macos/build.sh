@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 umask 077
-app="$PWD/build/住宅 IP 助手.app"
+app="$PWD/../build/住宅 IP 助手.app"
 mkdir -p "$app/Contents/MacOS"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -18,6 +18,6 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 PLIST
 clang -fobjc-arc -fblocks -framework Cocoa main.m -o "$app/Contents/MacOS/ClashPanel"
 mkdir -p "$app/Contents/Resources"
-cp control.py firefox_prefs.py "$app/Contents/Resources/"
-cp assets/RelayHarbor.icns "$app/Contents/Resources/"
+cp ../shared/control.py firefox_prefs.py "$app/Contents/Resources/"
+cp ../assets/RelayHarbor.icns "$app/Contents/Resources/"
 codesign --force -s - "$app"

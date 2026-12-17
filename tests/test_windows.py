@@ -1,130 +1,170 @@
-"""Windows-only gateway/WinForms integration. Private files and loopback sockets only."""
-import asyncio
-import contextlib
-import os
+"""Local-only Windows regression suite. No installed controllers or profiles."""
 from pathlib import Path
-import socket
-import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'windows'))
+import engine
+import control
+import routing
+import firefox_binding as fx
+from strict import StrictIngress
+from test_routes import FIXTURE, EXIT
 
-import gateway
 
-ROOT = Path(__file__).resolve().parents[1]
+class Policy(unittest.TestCase):
+    def test_forward_http_headers(self):
+        host,port,header=StrictIngress.parse(
+            b'GET http://direct.invalid:8080/a?x=1 HTTP/1.1\r\nHost: wrong.invalid\r\n'
+            b'Proxy-Authorization: secret\r\nProxy-Connection: keep-alive\r\nAccept: text/plain\r\n\r\n')
+        self.assertEqual((host,port),('direct.invalid',8080))
+        self.assertEqual(header,b'GET /a?x=1 HTTP/1.1\r\nHost: direct.invalid:8080\r\n'
+                                b'Accept: text/plain\r\nConnection: close\r\n\r\n')
+        for target in (b'127.0.0.1:443', b'[::1]:80', b'192.168.0.1:80', b'localhost:80'):
+            with self.assertRaises(ValueError):
+                StrictIngress.parse(b'CONNECT '+target+b' HTTP/1.1\r\n\r\n')
+
+    def test_direct_networks(self):
+        rows=list(routing.local_rules(['192.168.4.18/255.255.255.0','0.0.0.0/0','8.8.8.8/32','fdac::1/64']))
+        self.assertIn('IP-CIDR,192.168.4.0/24,DIRECT,no-resolve',rows)
+        self.assertIn('IP-CIDR6,fdac::/64,DIRECT,no-resolve',rows)
+        self.assertEqual(len(rows),4)
+
+    def test_paths(self):
+        for path in ['test.exe',r'C:\demo,a.exe',r'C:\fake.exe,GLOBAL',r'C:\fake*.exe',r'C:\fake.log',
+                     r'\\share\data\x.exe',r'C:\x).exe']:
+            with self.assertRaises(ValueError):
+                routing.normalize(path)
+        self.assertTrue(routing.normalize(r'C:\Program Files (x86)\示例\demo.exe'))
+        for path in [r'C:\codex.exe',r'C:\RelayHarbor.exe',r'C:\verge-mihomo.exe',
+                     r'C:\WindowsApps\OpenAI.Codex_1.0\app\ChatGPT.exe']:
+            self.assertEqual(routing.normalize(path),path)
+
+    def test_block_before_default(self):
+        apps=[dict(path=r'C:\Edge\msedge.exe',policy='residential')]
+        result=routing.compile_policy(FIXTURE,{},None,'off',apps)
+        self.assertEqual(control.rule_list(control.body(result,'rules'))[0],
+                         r'PROCESS-PATH,C:\Edge\msedge.exe,REJECT')
+        apps[0]['policy']='original'
+        self.assertEqual(routing.compile_policy(FIXTURE,{},None,'off',apps),FIXTURE)
+        apps[0]['policy']='default'
+        with self.assertRaises(ValueError):
+            routing.compile_policy(FIXTURE,{},None,'off',apps)
+
+    def test_separate_subscription_branch(self):
+        db={'GLOBAL':{'all':['订阅'],'type':'Selector'}, '节点 1X':{'type':'Http'},
+            '订阅':{'all':['节点 1X'],'now':'节点 1X','type':'Selector'},'视频':{'all':['订阅'],'type':'Selector'}}
+        with patch.object(control,'PREFIX',routing.TAG):
+            for mode in ['global','rule']:
+                text=routing.compile_policy(FIXTURE,db,EXIT,mode,[dict(path=r'C:\A.exe',policy='original')])
+                original=control.body(text,'sub-rules')
+                self.assertNotIn(routing.TAG,original)
+                self.assertIn('DOMAIN,blocked.invalid,REJECT',original)
+                self.assertIn('DOMAIN-SUFFIX,media.invalid,视频',original)
+                self.assertIn('MATCH,订阅',original)
+
+    def test_front_must_not_be_direct_or_a_cycle(self):
+        for dest in ('DIRECT','REJECT','A',None):
+            with self.assertRaises(ValueError):
+                routing.check_front('A',{'A':{'type':'Selector','all':[dest],'now':dest}})
+
+    def test_endpoint(self):
+        for data in [dict(type='http',server='https://host',port='80'),
+                     dict(type='http',server='localhost',port='70000'),
+                     dict(type='socks5',server='host',port='100',username='no_password')]:
+            with self.assertRaises(engine.Problem):
+                engine.endpoint(data)
 
 
-@unittest.skipUnless(sys.platform == 'win32', 'Windows only')
-class Windows(unittest.IsolatedAsyncioTestCase):
-    @classmethod
-    def setUpClass(cls):
-        folder = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(folder.cleanup)
-        cls.exe = Path(folder.name)/'WindowsTests.exe'
-        compilers = [Path(os.environ['WINDIR'])/'Microsoft.NET'/arch/'v4.0.30319'/'csc.exe'
-                     for arch in ('Framework64', 'Framework')]
-        compiler = next((c for c in compilers if c.is_file()), None)
-        if not compiler:
-            raise unittest.SkipTest('Local .NET Framework compiler unavailable')
-        subprocess.run([compiler, '/nologo', '/utf8output', '/main:RelayHarbor.WindowsTests',
-                        '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', '/r:System.Web.Extensions.dll',
-                        '/out:'+str(cls.exe), ROOT/'windows/MainForm.cs', ROOT/'tests/windows_ui.cs'],
-                       check=True, timeout=30)
-
+@unittest.skipUnless(sys.platform=='win32','Uses Windows DPAPI')
+class Store(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name)
-        self.runtime = self.root/'RelayHarbor/browser-switch'
-        self.runtime.mkdir(parents=True)
-        (self.runtime/'residential.json').write_text('{"type":"http","server":"fixture.invalid","port":8080}')
-        mode = patch.object(gateway, 'MODE', self.runtime/'browser-mode')
-        mode.start()
-        self.addCleanup(mode.stop)
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)
+        self.rev=0
+        self.config=self.root/'test.yaml'
+        self.config.write_text(FIXTURE,encoding='utf8')
+        self.secret=dict(server='sample.invalid',type='http',port='3128',username='local',password='secret-canary')
 
-    def check_ui(self, state):
-        gateway.MODE.write_text('strict-clash')
-        p = subprocess.run([self.exe, self.root, state], capture_output=True, timeout=15)
-        self.assertEqual(p.returncode, 0, p.stderr.decode(errors='replace')[-1400:])
+    def request(self,action,**args):
+        ctl=engine.Engine(self.root,lambda *_:None,self.config)
+        reply=ctl.execute(dict(action=action,rev=self.rev,**args))
+        self.rev=reply['rev']
+        return reply
 
-    async def start_listener(self, port):
-        published = asyncio.get_running_loop().create_future()
-        original = gateway.listener_state
+    def test_password(self):
+        reply=self.request('save',**self.secret)
+        self.assertTrue(reply['profile']['hasPassword'])
+        self.assertNotIn('secret-canary',str(reply))
+        self.assertNotIn(b'secret-canary',(self.root/'state.bin').read_bytes())
+        self.secret['password']=''
+        self.assertTrue(self.request('save',**self.secret)['profile']['hasPassword'])
+        self.secret['server']='changed.invalid'
+        with self.assertRaises(engine.Problem):
+            self.request('save',**self.secret)
 
-        @contextlib.contextmanager
-        def signal(value):
-            with original(value) as publish:
-                def notify(state):
-                    publish(state)
-                    published.set_result(state)
-                yield notify if publish else None
+    def test_bind_remove_and_no_process_rule_without_controller(self):
+        self.assertEqual(self.request('read')['apps'],[])
+        with self.assertRaises(engine.Problem):
+            self.request('add',path=sys.executable,policy='residential')
+        app=self.request('add',path=sys.executable,policy='original')['apps'][0]
+        with self.assertRaises(engine.Problem):
+            self.request('add',path=sys.executable,policy='original')
+        self.request('remove',path=app['path'])
+        self.assertEqual(self.request('read')['apps'],[])
 
-        with patch.object(gateway, 'listener_state', signal):
-            task = asyncio.create_task(gateway.browser_listener(port))
-            self.addAsyncCleanup(self.stop_listener, task)
-            done, _ = await asyncio.wait((task, published), timeout=4, return_when=asyncio.FIRST_COMPLETED)
-            if task in done:
-                await task
-            self.assertIn(published, done)
-            self.assertFalse(task.done())
-            return task, published.result()
+    def test_profile_write_rollback(self):
+        user=self.root/'user.js'
+        user.write_bytes(b'// user preference with no newline')
+        prefs=self.root/'prefs.js'
+        prefs.write_bytes(b'user_pref("network.proxy.type", 5);\n')
+        record=dict(directory=str(self.root),port=39889)
+        with self.assertRaisesRegex(RuntimeError,'cancelled'):
+            with fx.change(record,True):
+                self.assertTrue(fx.matches(record))
+                raise RuntimeError('cancelled')
+        self.assertEqual(user.read_bytes(),b'// user preference with no newline')
+        with fx.change(record,True):
+            pass
+        prefs.write_bytes(b'user_pref("network.proxy.type", 1);\nuser_pref("network.proxy.http_port", 4321);\n')
+        with fx.change(record,False):
+            pass
+        self.assertEqual(user.read_bytes(),b'// user preference with no newline')
+        self.assertIn(b'"network.proxy.type", 5',prefs.read_bytes())
+        self.assertIn(b'"network.proxy.http_port", 4321',prefs.read_bytes())
 
-    async def stop_listener(self, task):
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+    def test_profile_unexpected_change_is_not_overwritten(self):
+        user=self.root/'user.js'
+        (self.root/'prefs.js').touch()
+        record=dict(directory=str(self.root),port=39889)
+        with fx.change(record,True):
+            pass
+        user.write_bytes(user.read_bytes().replace(b'39889',b'8000'))
+        self.assertFalse(fx.matches(record))
+        with self.assertRaises(fx.ProfileError):
+            with fx.change(record,False):
+                self.fail()
+        self.assertIn(b'8000',user.read_bytes())
 
-    async def test_listener_and_duplicate(self):
-        task, state = await self.start_listener(0)
-        self.assertEqual(state, b'ready')
-        child = """import gateway, sys
-from pathlib import Path
-gateway.MODE=Path(sys.argv[1])
-with gateway.listener_state(b'conflict') as publish:
-    assert publish is None
-"""
-        await asyncio.to_thread(subprocess.run, [sys.executable,'-B','-c',child,gateway.MODE],
-                                cwd=ROOT, timeout=10, check=True)
-        await asyncio.to_thread(self.check_ui,'Ready')
-        await self.stop_listener(task)
-        await asyncio.to_thread(self.check_ui,'Offline')
+    def test_invalid_data_not_replaced(self):
+        (self.root/'state.bin').write_bytes(b'corrupt')
+        with self.assertRaises(engine.Problem):
+            self.request('save',**self.secret)
+        self.assertEqual((self.root/'state.bin').read_bytes(),b'corrupt')
 
-    async def test_conflict_without_probe(self):
-        with socket.socket() as foreign:
-            foreign.bind(('127.0.0.1', 0))
-            foreign.listen()
-            foreign.setblocking(False)
-            task, state = await self.start_listener(foreign.getsockname()[1])
-            self.assertEqual(state, b'conflict')
-            await asyncio.to_thread(self.check_ui,'Conflict')
-            self.assertFalse(task.done())
-            with self.assertRaises(BlockingIOError):
-                foreign.accept()
+    def test_revision_and_missing_clash(self):
+        self.request('save',**self.secret)
+        with self.assertRaises(engine.Problem):
+            self.request('on')
+        self.rev=0
+        with self.assertRaises(engine.Problem):
+            self.request('mode',mode='global')
 
-    async def test_missing_lease_and_bind_failure(self):
-        with patch.object(asyncio, 'start_server', side_effect=OSError('network unavailable')):
-            await asyncio.wait_for(gateway.browser_listener(0),2)
-        await asyncio.to_thread(self.check_ui,'Offline')
-        with patch.object(gateway,'listener_state',side_effect=PermissionError()):
-            await asyncio.wait_for(gateway.browser_listener(0),2)
-        await asyncio.to_thread(self.check_ui,'Offline')
-
-    async def test_crashed_owner(self):
-        child = """import os, gateway, sys
-from pathlib import Path
-gateway.MODE=Path(sys.argv[1])
-with gateway.listener_state(b'ready'):
-    os._exit(17)
-"""
-        p = await asyncio.to_thread(subprocess.run, [sys.executable, '-B', '-c', child, gateway.MODE],
-                                    cwd=ROOT, timeout=10)
-        self.assertEqual(p.returncode, 17)
-        self.assertTrue((self.runtime/'gateway.lock').exists())
-        await asyncio.to_thread(self.check_ui,'Offline')
-
-    def test_writes_and_save_guards(self):
-        self.check_ui('save')
-
-    def test_queued_switch_and_timeout(self):
-        self.check_ui('queue')
+    def test_partial_write_requires_reconciliation(self):
+        self.request('save',**self.secret)
+        (self.root/'applying').touch()
+        self.assertTrue(self.request('read')['pending'])
+        with self.assertRaises(engine.Problem):
+            self.request('mode',mode='global')

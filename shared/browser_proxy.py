@@ -17,7 +17,13 @@ def route(control):
     if settings['mode'].lower() != 'rule':
         raise Blocked()
     try:
-        entry = json.loads((control['RUNTIME']/'browser-route.json').read_bytes())
+        # Windows v2 keeps the verified listener token in encrypted state.
+        if 'pinned_entry' in control:
+            entry = control['pinned_entry']
+            if not entry:
+                raise Blocked()
+        else:
+            entry = json.loads((control['RUNTIME']/'browser-route.json').read_bytes())
     except FileNotFoundError:
         if control['preference']() != 'global':
             raise Blocked()

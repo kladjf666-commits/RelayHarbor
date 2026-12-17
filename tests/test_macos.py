@@ -10,8 +10,8 @@ import threading
 import unittest
 from unittest.mock import patch
 
-import control
-import gateway
+from shared import control
+from macos import gateway
 
 
 @unittest.skipUnless(sys.platform == 'darwin', 'macOS only')

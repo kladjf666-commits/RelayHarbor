@@ -18,10 +18,10 @@ import time
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+root = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(root), str(root/'shared')]
 import control
 import browser_proxy
-import gateway
 
 
 def free_port():
@@ -115,6 +115,7 @@ class LocalCore(unittest.TestCase):
             await w.wait_closed()
 
     async def check_toggle(self, folder, proxy, policy):
+        from macos import gateway
         # Keep one gateway alive throughout each on/off/on cycle. A local
         # origin gives us positive proof of DIRECT independently of REJECT.
         mode = folder/'browser-mode'

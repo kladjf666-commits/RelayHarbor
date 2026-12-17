@@ -14,3 +14,8 @@ __pycache__/
 *.json
 .env*
 browser-mode
+state.bin
+writer.lock
+applying
+*.exe
+*.winmd

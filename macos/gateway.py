@@ -16,8 +16,10 @@ def generation(path=None):
         return None
 
 # python -I does not add the script directory to sys.path.
-controller=runpy.run_path(str(Path(__file__).with_name("control.py")))
-proxy=SimpleNamespace(**runpy.run_path(str(Path(__file__).with_name('browser_proxy.py'))))
+# Source tests use the repository layout. The installed switch.py is self-contained.
+modules=MODE.parent.parent/'shared' if Path(__file__).name=='gateway.py' else MODE.parent
+controller=runpy.run_path(str(modules/'control.py'))
+proxy=SimpleNamespace(**runpy.run_path(str(modules/'browser_proxy.py')))
 
 def browser_mode():
     try: value=MODE.read_text(encoding='utf-8').strip()

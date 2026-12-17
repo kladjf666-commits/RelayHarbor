@@ -5,9 +5,8 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch, AsyncMock, MagicMock
-import browser_proxy as bp
-import gateway as gw
-import firefox_prefs as ff
+from shared import browser_proxy as bp
+from macos import gateway as gw, firefox_prefs as ff
 
 TAG = '__relayharbor_exit_global_rule_0'
 ENTRY = dict(port=27799,listen='127.0.0.1',type='http',proxy=TAG,name='RelayHarbor-'+'a'*16,users=[{'password':'fixture'}])

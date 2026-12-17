@@ -1,117 +1,72 @@
-# ⚠️ Clash 必须使用「规则」模式！
+# RelayHarbor · Windows 使用指南
 
-在 **Clash Verge → 首页 → 代理模式** 选择 **规则**。只想让浏览器走住宅 IP 时，关闭助手顶部开关，开启「浏览器独立代理」。需要让其他软件也按住宅规则分流时，再打开顶部开关。
+源代码位于本目录，构建产物在仓库下的 `build\RelayHarbor\`。本版支持 Firefox 个人配置和按 EXE 路径匹配的「仅住宅 IP」。**保护范围限于专用入口的网页请求或 Clash 识别到的连接。系统级断网留待后续。**
 
-## RelayHarbor · Windows 操作指南
+## 打开与使用
 
-本页介绍 Windows 安装、浏览器接入和后台维护。两个开关的全部组合见[使用说明](../README.md#开关组合)，内部转发方式见[设计架构](../README.md#设计架构)。
+1. 本机已有 Windows .NET Framework 4.8 和 Python 3.9 以上时，在仓库根目录用 PowerShell 运行 `.\windows\build.ps1`。只使用本机编译器，不安装依赖。运行 `build\RelayHarbor\RelayHarbor.exe`。保留同目录里的脚本和记录本机解释器位置的 `python.path`。移动到其他电脑时应重新构建。
+2. 打开界面读取本地状态，已绑定 Firefox 时会恢复本机入口。设置另存于 `%LOCALAPPDATA%\RelayHarbor\v2\state.bin`，通过 Windows DPAPI 按账户加密。旧版配置未自动迁移。先在旧版关闭两个开关，避免两个版本同时管理路由。已使用 WPF 预览版的用户可继续使用现有设置。
+3. 点击「配置代理」，选择 HTTP、HTTPS 或 SOCKS5，填写服务器和端口，按需填写用户名和密码。先关闭住宅再编辑配置。入口与用户名未变时，密码留空会保留原值。
+4. 在 Clash Verge 中维持规则模式，确保订阅已就绪、前置可用且开启选择记忆。在助手选择规则或全局。关闭时只保存模式，开启时把候选配置加载到当前内核并回读。切换可能中断连接。界面未检测公网出口。
+5. 点击「添加应用」→「读取应用」，搜索名称、EXE 文件名或路径。双击结果，或选中并点击「使用所选应用」。选择联网策略后再确认添加。「原 Clash 规则」让 Mihomo 已接入并能识别该进程路径的请求按原订阅分流。列表外应用自动按顶部设置处理。移除后恢复默认。既有代理、共享宿主、其他账户、非标准路径及子进程需要单独验证，不支持的路径将报错。
+6. 点击刷新或按 F5 查看运行状态。订阅切换后若提示不一致，可在「运行详情」中重新应用。控制器读不到或写入尚未确认时，不要据此判断受保护。住宅开启或 Firefox 已绑定时关闭窗口会收至托盘，双击托盘图标恢复。完全退出会关闭 Firefox 入口，已加载的内核路由可能保留。要恢复原订阅，请先移除独立设置再关闭住宅并检查回读结果。
 
-## 安装与升级
+## 查找应用
 
-准备 Windows 10 / 11、系统 .NET Framework 4 编译器 `csc.exe`、可由 `python` 或 `py` 调用的 Python 3.9 及以上版本。先运行 Clash Verge Rev 并加载订阅，确认已启用混合端口、本机命名管道 `\\.\pipe\verge-mihomo*` 和记忆选择 `profile.store-selected: true`。
+点击「读取应用」后，助手合并 Windows 应用目录、开始菜单、App Paths、常见浏览器路径和 [WinGet](https://github.com/microsoft/winget-cli) 的本机安装记录。同一个 EXE 只显示一次。WinGet 适配器只查询本地 InstalledPackages，不更新源、不安装软件。构建时使用已安装的应用安装程序提供的接口，缺少该接口或读取超时时仍可使用其他来源。查找过程中不会启动目标应用或枚举运行进程。
 
-保存工作并退出浏览器。若助手正在运行，先关独立开关，再关顶部开关，最后退出助手。安装会重启后台。在包含 `windows` 目录和 `control.py` 的仓库根目录打开普通用户 PowerShell，执行以下命令。
+搜索优先显示名称和文件名精确匹配的结果，也支持路径、别名、忽略空格和连字符，以及按顺序输入部分字母。可试「火狐」「Chat GPT」或「chgt」。唯一可用结果可按 Enter 选用，Esc 返回。安装新软件后点击搜索框右侧的刷新图标。
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\windows\install.ps1 -DesktopShortcut
-```
+- 能确定 EXE 时，可双击选用。商店应用通过应用标识匹配安装清单内的入口，版本更新后路径可能改变，需要重新选择。
+- 标有「需选择 EXE」时，点击「从目录选择 EXE」可在已知安装目录内选择。未登记的便携应用仍可返回「手动选择 EXE」。
+- 应用名、包名和 EXE 名称均不设黑名单。未提供安装目录的结果可以手动选择 EXE。添加前请核对完整路径，共用同一个 EXE 的入口可能同时受影响。给代理内核或助手自身添加策略可能影响连接。搜索结果本身不代表已接管联网请求。
 
-安装器会编译界面、部署 Python 后台、备份并写入全局脚本、创建开始菜单快捷方式。省略 `-DesktopShortcut` 可跳过桌面快捷方式。单独运行 `windows\build.ps1` 只生成构建产物。
+需要单独的构建目录时，可在构建命令后加 `-Variant TestBuild`，输出到 `build\RelayHarbor-TestBuild\`。不同构建共用用户设置，切换前先从托盘退出当前版本。Firefox 专用入口会在切换期间断开。
 
-如果全局脚本不同，安装器会停止。先检查差异，保留需要的自定义逻辑。
+## Firefox 仅住宅 IP
 
-```powershell
-$vergeScript = Join-Path $env:APPDATA 'io.github.clash-verge-rev.clash-verge-rev\profiles\Script.js'
-Compare-Object (Get-Content -Encoding UTF8 -LiteralPath $vergeScript) (Get-Content -Encoding UTF8 -LiteralPath .\Script.js)
-```
+1. 保存当前工作并退出使用目标配置的 Firefox。在助手中点「添加应用」，点「读取应用」搜索“火狐”，选择 Firefox。已有应用可直接点右侧策略按钮修改。
+2. 点「仅住宅 IP」。助手会预填唯一能识别的默认配置，请核对路径。必要时点「更换配置」，选择个人配置目录内的 `prefs.js`。可在 Firefox 的 `about:profiles` 查看根目录。仅支持绑定一个 Firefox 配置，其他配置不会自动接入。
+3. 确认后从平时的入口打开该配置。住宅关闭时，该入口拒绝请求。开启后，规则和全局模式都让经入口的 HTTP、HTTPS 请求走专用住宅出站。按 F5 看最近核验时间。未核实的请求或住宅认证失败时返回错误，不改走混合端口或直连。
+4. 助手可收至托盘。完全退出会断开入口上的连接，重新打开助手后校验现有路由。端口冲突、订阅切换或核验失败时请暂停访问并检查状态。
+5. 要解除，请退出使用该配置的 Firefox，在同一行点击「移除」或改为「原 Clash 规则」。助手会清理自己追加的 `user.js` 段和对应的 `prefs.js` 偏好。不要在解除前删除本地加密状态或程序文件。更换个人配置时先移除，再重新绑定。
 
-确认可以替换后，再执行带替换参数的安装命令。
+本版会调整该配置的代理、DNS 预取、DoH、HTTP/3 和 WebRTC 偏好。依赖局域网、本地服务或 UDP 的网站可能不可用。浏览器扩展、人工改动、其他配置、系统代发请求以及端口被其他程序抢占仍可能绕行。最近核验仅说明本机内核报告的链路，不代表公网地址已确认。
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\windows\install.ps1 -ReplaceScript -DesktopShortcut
-```
+## 能力边界
 
-记录安装器输出的备份位置。在 Clash Verge 重新加载本地配置，确认「规则」模式后，从开始菜单打开「住宅 IP 助手」。
-
-## 浏览器设置
-
-1. 在 Clash 原有代理组中选择可用前置，按[快速上手](../README.md#快速上手)保存住宅配置，打开下方独立开关。
-2. 首次接入 Edge 或 Chrome 时，先完全退出浏览器，再点击「接入 Edge」或「接入 Chrome」。留意托盘、启动增强和后台进程。助手若提示关闭残留进程，请先保存工作。
-3. 在 `edge://version` 或 `chrome://version` 查看命令行，确认含 `--proxy-server=http://127.0.0.1:18758`。按[检查出口](../README.md#检查出口)验证网站实际看到的地址。
-4. 同一窗口切换独立开关只需刷新网页。关闭后，已接入窗口继续经过助手，按 Clash 当前配置分流。完全退出后如需继续受开关控制，请再次从助手接入。
-
-Firefox 使用指定的个人配置。接入、恢复偏好和完全解除代理的步骤见[浏览器设置](../README.md#浏览器设置)。
-
-### 如何判断接入状态
-
-「已申请独立代理」表示策略已保存。「已请求启动」表示已向系统发出启动请求。**两者都不能确认当前窗口已经接入。** 从普通图标打开的窗口可能仍走原来的网络路径。
-
-| 界面提示 | 含义和操作 |
+| 功能 | 当前状态 |
 | --- | --- |
-| 本机入口已监听 | 助手已监听 `127.0.0.1:18758`。按上面的步骤核对浏览器设置。独立代理关闭时，Clash 规则可能允许直连 |
-| 等待住宅路由 | 本机入口可用，住宅路由尚未确认。保持 Clash 规则模式，等待同步。独立代理开启时，接入的连接核验失败就会被阻断 |
-| 后台未就绪或端口被占用 | 暂停已接入窗口的访问。已运行的浏览器仍可能把请求交给占用端口的程序。检查后台版本及端口归属，解决冲突后重启助手后台 |
-| 策略文件缺失或无效 | 助手会阻止三个浏览器的启动操作。重新设置独立开关，确认状态后再接入。旧值 `auto` 和 `strict` 均按独立关闭处理 |
+| 开关和模式 | 不自动管理系统代理、TUN、服务或防火墙。规则模式保留 DIRECT 与 REJECT。全局模式对默认公网 TCP 请求加住宅，拒绝其余未支持协议。保留回环和识别到的本地 IPv4 私有子网 |
+| 应用规则 | 按 PROCESS-PATH 进入原订阅分支，分开复制原子规则。没有可靠归属的请求可能进入默认分流。路径匹配不保证应用已接入 |
+| 仅住宅 IP | Firefox 通过用户级入口约束所选配置的网页连接。其他 EXE 按完整进程路径匹配，关闭住宅时保留拒绝规则。只能约束已经交由 Clash 且识别出的新连接，不能切断所有已有长连接或阻断绕行 |
+| 恢复 | 配置写入带版本检查和中断标记。上次切换未确认时先关闭住宅或重新应用。外部重载后需人工重新应用。未提供安装服务、旧版迁移、开机自动恢复和卸载工具 |
 
-从助手接入 Chrome、Edge 或独立启动 Firefox 都需要本机入口就绪。助手会在关闭残留进程、写入接入设置和启动浏览器前复查。策略有效且独立关闭时，Firefox 可以在入口离线时按原设置启动。
+## 界面约定
 
-独立开启后，后台逐条核验接入的连接。界面不会发起公网探测。网站看到的出口仍需单独[检查](../README.md#检查出口)。
+- 使用 WPF 设备无关单位，操作按钮及输入框高 40，图标按钮 36 × 36，图标 16。分段按钮等宽，协议选择采用三列等宽网格。表单列间距 12，端口列固定 96。
+- 间距采用 4、8、12、16、24、32。主色用于操作和选中状态。成功、警告、错误同时提供文字反馈。设置键盘焦点、悬停、按下、禁用和空列表反馈。
+- 内容区宽度小于 640 时折叠次要标题与装饰，列表操作移到下一行。长服务器名、文件名和路径换行。
+- 弹窗宽度上限 512，高度上限为内容区的 85%。标题、关闭和底部操作固定，中间区域独立滚动。Esc 取消，F5 在主界面刷新。预览测试检查控件尺寸、字段顺序、无水平滚动、滚到底部后关闭和提交按钮位置不变。
 
-### 切换和保存
+## 离线验证
 
-连续操作顶部开关或分流选项时，当前操作结束后只执行最后一次选择。切换超时后，助手会重新查询实际状态。前置名称过长时，将鼠标停在顶部状态文字上可查看全名。
-
-只关闭顶部开关时，独立代理可以继续使用住宅入口。要修改住宅配置，请关闭两个开关，等同步完成且不再显示保留浏览器入口，再保存。助手在写入前会复查状态。写入失败时保留原配置和界面中的修改。
-
-## 本机文件与后台
-
-- 已安装的程序在 `%APPDATA%\RelayHarbor\住宅 IP 助手.exe`。
-- 后台和控制器在 `%APPDATA%\RelayHarbor\browser-switch\`。安装后的 `switch.py` 对应仓库内的 `gateway.py`。
-- `gateway.lock` 由后台持锁，进程退出或崩溃后系统释放锁。仅有文件或端口在监听都不能证明助手就绪。升级时请同时更新界面和后台，旧后台无法报告入口状态。
-- 运行目录包含住宅密码、本机入口认证信息和个人配置路径。不要上传该目录、订阅、备份或未打码的截图。
-
-## 故障排查
-
-以下命令只读。后台优先使用当前用户的计划任务，注册受限时使用登录启动项。通常只需其中一种存在。
+在仓库根目录运行下列命令。最后一条的参数使用本地已有的 Mihomo 可执行文件。所有测试用虚构数据和测试进程，不修改正在使用的 Verge 配置。
 
 ```powershell
-Get-ScheduledTask -TaskName RelayHarbor-BrowserSwitch -ErrorAction SilentlyContinue
-Get-ItemProperty -Path HKCU:\Software\Microsoft\Windows\CurrentVersion\Run -Name RelayHarborBrowserSwitch -ErrorAction SilentlyContinue
-Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 18758 -State Listen -ErrorAction SilentlyContinue
-Get-Content -LiteralPath "$env:APPDATA\RelayHarbor\browser-switch\python.path"
+.\windows\build.ps1 -Test
+python -B -S -X utf8 -m unittest discover -s tests
+python -B -S -X utf8 tests\windows_routes_loopback.py 'D:\Clash Verge\verge-mihomo.exe'
 ```
 
-| 观察到的现象 | 检查方向 |
-| --- | --- |
-| `18758` 没有监听进程 | 检查计划任务或登录启动项、解释器路径和后台文件是否齐全 |
-| `18758` 被占用 | 用上面命令返回的 `OwningProcess` 在任务管理器中核对进程。确认归属前不要向端口发送测试请求 |
-| 端口在监听，开关不起作用 | 检查实际浏览器进程的启动参数、Firefox 配置目录和代理扩展。端口在监听不能证明当前浏览器已经接入 |
-| 接入后出现 502 | 检查 Clash 规则模式、控制接口、住宅认证和前置可达性。独立保护核验失败时会拒绝转发 |
-| 关闭独立保护后依旧无法联网 | 当前窗口仍依赖助手与 Clash。检查混合端口，或按[恢复浏览器设置](../README.md#恢复浏览器设置)完全解除接入 |
+构建测试会在 `build` 中写入多张 WPF 离屏预览图（主窗口、添加应用、已开启、窄窗口长文本、配置表单及三种滚动视图）。独立内核测试用临时目录、回环地址、内置固定代理和本地目标，检查规则、全局、原订阅、普通入口拒绝、专用入口授权及撤销、旧连接中断、设置读回和关闭恢复。适用范围见[当前架构](../docs/architecture.md)。
 
-## 离线回归
+### 真实 Firefox 回环测试
 
-在仓库根目录用本机已有的 Python、Node.js 和 .NET Framework 编译器运行。最后一项仅在 `MIHOMO_BIN` 指向可离线运行的本地内核时执行。
+以下命令额外依赖本机已有的 Python cryptography 包以生成临时 TLS 证书。使用临时用户目录与无界面 Firefox，测试会话接受该临时证书，系统证书库不变。测试服务只在回环地址模拟前置、住宅和网站，不使用公网代理或日常浏览器配置。
 
 ```powershell
-python -B -m unittest discover -s tests
-node tests/rules.js
-& .\windows\build.ps1
-if ($env:MIHOMO_BIN -and (Test-Path -LiteralPath $env:MIHOMO_BIN -PathType Leaf)) {
-    python -B tests/loopback.py "$env:MIHOMO_BIN"
-}
+python -B -X utf8 tests\firefox_residential.py --packaged 'D:\Clash Verge\verge-mihomo.exe' 'C:\Program Files\Mozilla Firefox\firefox.exe'
 ```
 
-Windows 测试用临时目录、隐藏窗体和模拟控制器检查端口冲突、后台退出、启动条件、连续操作和保存失败。回环测试用独立内核和固定本机节点检查路由。测试不会启动真实浏览器或验证公网出口。构建只生成 `build\住宅 IP 助手.exe`，不会升级已安装的程序。
-
-## 卸载与回退
-
-1. 退出浏览器，关闭独立开关，再关闭顶部开关。按[恢复浏览器设置](../README.md#恢复浏览器设置)核对 Firefox 配置后退出助手。
-2. 在仓库根目录运行卸载命令，停止后台并移除自启动、快捷方式和已安装的 EXE。
-
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\windows\uninstall.ps1
-   ```
-
-3. 卸载不会自动恢复 Clash 全局脚本。如有需要，用核对过的备份替换 `%APPDATA%\io.github.clash-verge-rev.clash-verge-rev\profiles\Script.js`，然后重新加载本地配置。
-4. 确认应用联网正常后，再决定如何处理 `%APPDATA%\RelayHarbor\` 内保留的配置、密码和备份。
+Firefox 162.0.1 使用临时配置通过规则与全局下的 HTTP、HTTPS、认证失败、断开、恢复和解除绑定验证。测试中的前置、住宅和网站均位于本机，未验证公网出口。

@@ -1,6 +1,6 @@
 // Use the real controls off screen. No app delegate, controller or browser launch.
 #define main relayHarborMain
-#import "../main.m"
+#import "../macos/main.m"
 #undef main
 
 @interface FixturePanel : Panel
