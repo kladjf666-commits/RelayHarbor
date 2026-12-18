@@ -1,0 +1,96 @@
+package io.relayharbor.app;
+
+
+import android.content.Context;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.AtomicFile;
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import java.util.*;
+import javax.crypto.*;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.net.ssl.HttpsURLConnection;
+import org.json.JSONObject;
+
+/** Store credentials, source URL, subscription and preferences as one atomic encrypted record. */
+final class Vault {
+    private static final String ALIAS="RelayHarbor.profile.v1";
+    private static SecretKey key() throws Exception{
+        KeyStore store=KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+        if(store.containsAlias(ALIAS)) return (SecretKey)store.getKey(ALIAS,null);
+        KeyGenerator gen=KeyGenerator.getInstance("AES","AndroidKeyStore");
+        gen.init(new KeyGenParameterSpec.Builder(ALIAS,KeyProperties.PURPOSE_ENCRYPT|KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256).build());
+        return gen.generateKey();
+    }
+    private static AtomicFile file(Context ctx){return new AtomicFile(new File(ctx.getNoBackupFilesDir(),"profile.v1"));}
+    static synchronized void save(Context ctx,Profile p)throws Exception{
+        JSONObject data=new JSONObject().put("source",p.yaml).put("url",p.url).put("label",p.label)
+            .put("document",p.document).put("refreshed",p.refreshed)
+            .put("up",p.usage.up).put("down",p.usage.down).put("total",p.usage.total).put("expires",p.usage.expires)
+            .put("host",p.host).put("port",p.port).put("user",p.user).put("pass",p.pass)
+            .put("protocol",p.protocol).put("front",p.front).put("global",p.global)
+            .put("residential",p.residential).put("apps",new JSONObject(p.policies)).put("choices",new JSONObject(p.choices));
+        Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE,key());
+        byte[] encrypted=cipher.doFinal(data.toString().getBytes(StandardCharsets.UTF_8));
+        AtomicFile f=file(ctx);
+        FileOutputStream out=f.startWrite();
+        try{out.write(cipher.getIV());out.write(encrypted);f.finishWrite(out);}
+        catch(Exception e){f.failWrite(out);throw e;}
+    }
+    static synchronized Profile load(Context ctx)throws Exception{
+        Profile p=new Profile();
+        AtomicFile f=file(ctx);
+        if(!f.getBaseFile().exists())return p;
+        byte[] bytes=f.readFully();
+        Cipher c=Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,bytes,0,12));
+        JSONObject d=new JSONObject(new String(c.doFinal(bytes,12,bytes.length-12),StandardCharsets.UTF_8));
+        p.yaml=d.getString("source");p.url=d.getString("url");p.label=d.getString("label");
+        p.document=d.optString("document","");p.refreshed=d.optLong("refreshed",0);
+        p.usage=new Usage(d.optLong("up",-1),d.optLong("down",-1),d.optLong("total",-1),d.optLong("expires",-1));
+        p.host=d.getString("host");p.port=d.getString("port");p.protocol=d.getString("protocol");
+        p.user=d.getString("user");p.pass=d.getString("pass");p.front=d.getString("front");
+        p.global=d.getBoolean("global");p.residential=d.getBoolean("residential");
+        readMap(d.getJSONObject("apps"),p.policies);readMap(d.getJSONObject("choices"),p.choices);
+        return p;
+    }
+    private static void readMap(JSONObject o,Map<String,String> m)throws Exception{
+        Iterator<String> keys=o.keys();
+        while(keys.hasNext()){String key=keys.next();m.put(key,o.getString(key));}
+    }
+    static String read(InputStream input)throws IOException{
+        try(InputStream in=input;ByteArrayOutputStream out=new ByteArrayOutputStream()){
+            byte[] b=new byte[16384]; int n;
+            while((n=in.read(b))!=-1){
+                Profile.require(out.size()+n<=Profile.LIMIT,"订阅超过 6 MB");
+                out.write(b,0,n);
+            }
+            return new String(out.toByteArray(),StandardCharsets.UTF_8);
+        }
+    }
+    static String download(String address,Profile next)throws Exception{
+        URL url=new URL(address);
+        for(int redirects=0;redirects<=4;redirects++){
+            Profile.require("https".equalsIgnoreCase(url.getProtocol())&&url.getUserInfo()==null,"订阅请使用 HTTPS 地址");
+            HttpsURLConnection conn=(HttpsURLConnection)url.openConnection();
+            try{
+                conn.setInstanceFollowRedirects(false);conn.setUseCaches(false);
+                conn.setConnectTimeout(12000);conn.setReadTimeout(20000);
+                conn.setRequestProperty("User-Agent","ClashMetaForAndroid/2.11.38 RelayHarbor/0.1");
+                int status=conn.getResponseCode();
+                if(status>=300&&status<400){url=new URL(url,conn.getHeaderField("Location"));continue;}
+                Profile.require(status==200,"订阅服务器返回 HTTP "+status);
+                next.usage=Usage.parse(conn.getHeaderField("Subscription-Userinfo"));
+                return read(conn.getInputStream());
+            }finally{conn.disconnect();}
+        }
+        throw new Profile.Problem("订阅跳转次数过多");
+    }
+}

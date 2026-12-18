@@ -2,7 +2,9 @@
 
 RelayHarbor 在 Clash Verge Rev 的前置节点后增加一跳住宅代理。你在 Clash 里选节点，在助手里决定哪些请求使用住宅出口。可以给单个应用设置例外，之后照常从桌面、开始菜单或外部链接打开它。
 
-**Windows 是当前功能基准。** [Windows 使用指南](windows/README.md) · [实现与边界](docs/architecture.md) · [macOS 开发交接](macos/AGENTS.md)
+**Windows 是当前功能基准。** [Windows 使用指南](windows/README.md) · [Android 独立 VPN](android/README.md) · [实现与边界](docs/architecture.md) · [macOS 开发交接](macos/AGENTS.md)
+
+**Android 测试版**可直接导入 Clash Meta YAML 或 HTTPS 订阅，在应用内运行 Mihomo。手机无需同时运行 Clash。VPN 与住宅开关相互独立，断开 VPN 会停止所有独立应用策略。安装、构建和限制见 [Android 指南](android/README.md)。
 
 ![Windows 规则模式下为 Firefox 单独设置仅住宅 IP，使用虚构的示例配置](assets/windows-home.png)
 
@@ -47,6 +49,7 @@ RelayHarbor 在 Clash Verge Rev 的前置节点后增加一跳住宅代理。你
 | 路径 | 内容 |
 | --- | --- |
 | [windows/](windows/) | WPF 桌面程序、应用发现、路由编译、状态管理和 Firefox 入口 |
+| [android/](android/) | 独立 VPN、订阅导入、策略组选择和按包名分流 |
 | [shared/](shared/) | 两个平台复用的 Mihomo 控制接口、订阅改写和代理链路核验 |
 | [macos/](macos/) | 保留的 macOS 原生客户端与迁移说明，功能尚未对齐 Windows |
 | [tests/](tests/) | 单元测试、离屏界面测试、独立 Mihomo 和 Firefox 回环测试 |

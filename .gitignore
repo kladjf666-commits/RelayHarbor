@@ -19,3 +19,7 @@ writer.lock
 applying
 *.exe
 *.winmd
+*.apk
+*.idsig
+*.jks
+*.keystore

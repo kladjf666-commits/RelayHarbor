@@ -1,0 +1,11 @@
+# Emulator only. Both the front proxy and residential proxy are local test doubles.
+proxies:
+  - {name: TestFront, type: http, server: 10.0.2.2, port: 39191}
+  - {name: TestBackup, type: http, server: 10.0.2.2, port: 39191}
+  - {name: TestOffline, type: http, server: 10.0.2.2, port: 39198}
+proxy-groups:
+  - {name: Select, type: select, proxies: [TestFront, TestBackup, TestOffline], url: 'http://10.0.2.2:39193/generate_204'}
+rules:
+  - DST-PORT,39193,DIRECT
+  - DST-PORT,39194,REJECT
+  - MATCH,Select
