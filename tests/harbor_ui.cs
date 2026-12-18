@@ -55,7 +55,7 @@ class TestHarbor {
     // the child before dispatch, and confine every write to a test directory.
     var temp=Directory.CreateDirectory(Path.Combine(root,"harbor-test-"+Guid.NewGuid().ToString("N")));
     try {
-        foreach(var n in new[]{"engine.py","control.py","routing.py","python.path","browser_proxy.py","strict.py","firefox_binding.py","relay.py"})
+        foreach(var n in new[]{"engine.py","control.py","routing.py","python.path","browser_proxy.py","strict.py","firefox_binding.py","relay.py","guard.py"})
             File.Copy(Path.Combine(bin,n),Path.Combine(temp.FullName,n));
         File.AppendAllText(Path.Combine(temp.FullName,"control.py"),
             "\nos.environ['LOCALAPPDATA']=str(Path(__file__).parent)\ndef call(*args): raise OSError('offline fixture')\n");
@@ -219,6 +219,25 @@ class TestHarbor {
     ui.Get<UIElement>("Knob").RenderTransform.SetValue(TranslateTransform.XProperty,28.0);
     ((TranslateTransform)ui.Get<UIElement>("Knob").RenderTransform).BeginAnimation(TranslateTransform.XProperty,null);
     Draw("active",810,716);
+    var guard=new State{mode="rule",enabled=true,ready=true,active="off",locked=true,hasProcessGuard=true,guarded=true,
+        message="已拒绝 Clash 识别到的仅住宅应用连接。请核对前置节点，在运行详情重新应用。",
+        profile=active.profile,apps=new[]{new Binding{path=@"C:\Tools\Sample.exe",policy="residential",adapter="process"}}};
+    ui.Draw(guard);
+    Check(ui.Get<TextBlock>("Heading").Text=="已阻断");
+    Draw("guard",610,760);
+    Press("Details");
+    Check((string)ui.Get<Button>("Confirm").Content=="重新应用");
+    Draw("guard-details",400,448);
+    Press("Cancel");
+    guard.enabled=false;
+    ui.Draw(guard);
+    Press("Details");
+    Check((string)ui.Get<Button>("Confirm").Content=="应用保护");
+    Press("Cancel");
+    ui.Draw(new State{mode="rule",active="off",hasProcessGuard=true,profile=active.profile,apps=guard.apps,
+        message="无法确认阻断，请暂停仅住宅应用。请检查 Clash 控制接口。"});
+    Check(ui.Get<TextBlock>("Heading").Text=="待确认");
+    Draw("guard-unknown",400,650);
     ui.Draw(new State{mode="rule",enabled=true,ready=true,active="rule",synced=true,rev=3,
        profile=active.profile,firefoxStatus="最近核验 14:30:00",
        apps=new[]{new Binding{path=@"C:\Program Files\Mozilla Firefox\firefox.exe",directory=@"Profiles\example.default-release",adapter="firefox",policy="residential"}}});

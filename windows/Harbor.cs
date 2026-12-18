@@ -31,6 +31,7 @@ namespace RelayHarbor.V2 {
  public sealed class State {
     public string error, mode, active, message, firefoxStatus;
     public bool enabled, ready, synced, tun, pending;
+    public bool locked, guarded, hasProcessGuard;
     public int rev;
     public Endpoint profile;
     public Binding[] apps;
@@ -182,7 +183,7 @@ namespace RelayHarbor.V2 {
             if(e.Key==Key.F5 && dialog==""){e.Handled=true;Send("read",true);}
         };
         toastClock.Tick+=(s,e)=>{toastClock.Stop();Show("Toast",false);};
-        clock.Tick+=(s,e)=>{if(!busy && dialog=="" && (Win.IsVisible || (state!=null && state.enabled))) Send("read",false);};
+        clock.Tick+=(s,e)=>{if(!busy && dialog=="" && (Win.IsVisible || (state!=null && (state.enabled || state.hasProcessGuard)))) Send("read",false);};
         Win.Loaded+=(s,e)=>{Send("read",false);clock.Start();};
     }
     void Resize(Size size) {
@@ -239,7 +240,7 @@ namespace RelayHarbor.V2 {
         Btn("Profile").Content=directory==""?"选择配置":"更换配置";
         Label("Scope").Text=Residential?(IsFirefox?
            "先完全退出此配置。助手将修改 user.js，移除时恢复。生效期间请保留助手在托盘运行。":
-           "按 EXE 路径匹配。绕过 Clash 的流量不受控制，不提供系统级断网。"):
+           "将拒绝规则写入 Verge 默认全局脚本和运行配置。仅保护 Clash 识别到的 EXE 路径，无法阻断绕行。"):
            editing!=null && editing.adapter=="firefox"?
            "请先退出此配置的 Firefox。保存后将恢复原网络偏好，网页可能直连。":
            "仅影响进入 Clash 且能识别应用路径的请求。";
@@ -368,10 +369,11 @@ namespace RelayHarbor.V2 {
             foreach(var a in state.apps) if(a.path==selected && a.adapter=="firefox")
                 info="请先退出使用此配置的 Firefox。移除后将恢复原网络偏好，网页可能直连。\n\n"+a.directory;
         }else{
-            title="运行详情";verb=state.ready && state.enabled && !state.synced?"重新应用":"知道了";
+            title="运行详情";verb=CanReapply()?(state.enabled?"重新应用":"应用保护"):"知道了";
             info=Label("Connection").Text+"    ·    TUN "+(!state.ready?"未知":state.tun?"已开启":"已关闭")+
               "\n住宅开关   "+(state.enabled?"开启":"关闭")+"     默认模式   "+(state.mode=="global"?"全局":"规则")+
-              "\n内核回读   "+(!state.ready?"未知":state.active=="off"?"原订阅":state.active=="rule"?"规则住宅":"全局住宅")+
+              "\n内核回读   "+(state.locked?"仅住宅应用拒绝规则生效":!state.ready?"未知":state.active=="off"?"原订阅":state.active=="rule"?"规则住宅":"全局住宅")+
+              (state.hasProcessGuard?"\n重载保护   "+(state.guarded?"拒绝规则已写入":"未确认。应用时将更新 Verge 默认全局 Script.js 和运行配置。"):"")+
               "\n独立应用   "+state.apps.Length+" 个     设置版本   "+state.rev+
               "\n\n规则模式保留订阅的直连和拦截。全局模式下，默认公网 TCP 请求经住宅出口。两者只影响进入 Clash 的请求。"+
               "\n\n“原 Clash 规则”只匹配内核可识别路径的连接。未核实应用是否接入，也未检测公网 IP。仅住宅按进程路径或指定 Firefox 配置生效，不保证系统级断网。"+
@@ -390,6 +392,7 @@ namespace RelayHarbor.V2 {
         Btn("Refresh").Focus();
         if(checkAgain){checkAgain=false;Send("read",false);}
     }
+    bool CanReapply(){return state.ready && (state.enabled || state.hasProcessGuard) && !state.synced;}
     void Commit(){
         if(dialog=="catalog"){
             var chosen=Installed.SelectedItem as AppEntry;
@@ -400,8 +403,8 @@ namespace RelayHarbor.V2 {
             return;
         }
         if(dialog=="details"){
-            bool apply=state.ready && state.enabled && !state.synced;
-            CloseDialog();if(apply)Send("on",true);return;
+            bool apply=CanReapply();
+            CloseDialog();if(apply)Send(state.enabled?"on":"off",true);return;
         }
         if(dialog=="add" && selected==""){Problem("请先选择一个 EXE 文件。");return;}
         if((dialog=="add" || dialog=="change") && IsFirefox && Residential && directory==""){Problem("请选择 Firefox 配置目录中的 prefs.js。");return;}
@@ -433,6 +436,12 @@ namespace RelayHarbor.V2 {
         Get<StackPanel>("BodyContent").IsEnabled=true;
         Btn("Confirm").IsEnabled=true;Btn("Confirm").Content=before;Btn("Cancel").IsEnabled=true;
         if(!String.IsNullOrEmpty(next.error)){
+            if(state!=null && state.hasProcessGuard){
+                state.synced=state.guarded=state.locked=state.ready=false;
+                state.message="无法确认阻断，请暂停仅住宅应用。";
+                Draw(state);
+                DrawRows();
+            }
             if(dialog!="") {
                 Problem(next.error);
                 Draw(state);
@@ -450,7 +459,7 @@ namespace RelayHarbor.V2 {
         checkAgain=false;
         if(dialog!="") CloseDialog();
         Draw(next);
-        if(feedback)Toast(action=="change"?"已更新应用策略":action=="add"?"已添加应用规则":action=="remove"?"已恢复默认设置":
+        if(feedback && next.synced)Toast(action=="change"?"已更新应用策略":action=="add"?"已添加应用规则":action=="remove"?"已恢复默认设置":
               action=="save"?"代理配置已加密保存":action=="mode"?"已切换默认模式":
               action=="off"?"住宅已关闭":action=="on"?"已应用住宅路由":"已刷新本机状态");
     }
@@ -460,18 +469,21 @@ namespace RelayHarbor.V2 {
         bool on=state.enabled || state.active!="off" || state.pending;
         bool global=state.mode=="global";
         bool verified=on && state.synced;
+        bool risk=state.hasProcessGuard && !state.synced;
+        clock.Interval=TimeSpan.FromSeconds(state.hasProcessGuard?3:16);
         Label("Connection").Text=state.ready?"Clash 已连接":"Clash 未就绪";
         Label("Connection").ToolTip=state.message;
         Get<System.Windows.Shapes.Ellipse>("Dot").Fill=ColorOf(state.ready?"#10AD8C":"#DC902D");
-        Label("Heading").Text=on?(verified?"已开启":"待确认"):"已关闭";
-        Label("Hint").Text=on&&!verified?"实际路由尚未确认，查看运行详情":
+        Label("Heading").Text=state.locked?"已阻断":risk?"待确认":on?(verified?"已开启":"待确认"):"已关闭";
+        Label("Hint").Text=state.locked?"仅住宅应用已被 Clash 拦截，查看运行详情":
+            risk?"无法确认阻断，请暂停仅住宅应用":on&&!verified?"实际路由尚未确认，查看运行详情":
             !on && !configured?"配置住宅代理，选择默认联网方式":
             !on?(global?"开启后，默认公网 TCP 请求经住宅出口":"开启后，保留原订阅的直连与拦截"):
             global?"默认公网 TCP 请求统一经住宅出口":"保留直连与拦截，代理请求经住宅出口";
         var tr=(TranslateTransform)Get<UIElement>("Knob").RenderTransform;
         tr.BeginAnimation(TranslateTransform.XProperty,new DoubleAnimation(on?28:0,TimeSpan.FromMilliseconds(190)){
             EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut}});
-        Get<Border>("Track").Background=ColorOf(verified?"#18C7AA":on?"#E29A36":"#7796C4");
+        Get<Border>("Track").Background=ColorOf(verified?"#18C7AA":risk&&!state.locked?"#D94848":on||risk?"#E29A36":"#7796C4");
         if(old==null || (old.enabled && old.synced)!=verified){
             Get<UIElement>("Beam").BeginAnimation(UIElement.OpacityProperty,verified?
                 new DoubleAnimation(.4,1,TimeSpan.FromSeconds(1.9)){AutoReverse=true,RepeatBehavior=RepeatBehavior.Forever}:null);
@@ -490,9 +502,9 @@ namespace RelayHarbor.V2 {
         ToolTipService.SetShowOnDisabled(Btn("Edit"),true);
         Btn("Power").ToolTip=on?"关闭住宅":configured?"开启住宅":"先配置住宅代理";
         Label("Foot").Text=state.ready?"默认模式只影响已接入 Clash 的请求":"Clash 未就绪，点击运行详情查看原因";
-        if(!initialized || old.rev!=state.rev || old.ready!=state.ready || old.synced!=state.synced || old.message!=state.message || old.firefoxStatus!=state.firefoxStatus){
+        if(!initialized || old.rev!=state.rev || old.ready!=state.ready || old.synced!=state.synced || old.locked!=state.locked || old.guarded!=state.guarded || old.message!=state.message || old.firefoxStatus!=state.firefoxStatus){
             DrawRows();
-            Show("Notice",!String.IsNullOrEmpty(state.message) && (state.ready||on));
+            Show("Notice",!String.IsNullOrEmpty(state.message) && (state.ready||on||risk));
             Label("NoticeText").Text=state.message;
         }
         initialized=true;
@@ -524,6 +536,7 @@ namespace RelayHarbor.V2 {
         var text=new StackPanel{ToolTip=app.path,VerticalAlignment=VerticalAlignment.Center};
         text.Children.Add(new TextBlock{Text=name,FontWeight=FontWeights.DemiBold,TextWrapping=TextWrapping.Wrap});
         string status=app.adapter=="firefox"?(state.firefoxStatus??"入口未确认"):
+           strict && !state.synced?(state.locked?"已阻断 · 等待重新应用":"无法确认阻断 · 请暂停使用"):
            !state.synced?"已保存 · 路由待确认":strict?(state.enabled?"住宅规则已加载":"住宅关闭 · 拒绝新请求"):
            state.enabled?"规则已加载，接入待核验":"已保存";
         text.Children.Add(new TextBlock{Text=status+"  ·  "+(app.directory??app.path),
@@ -549,10 +562,10 @@ namespace RelayHarbor.V2 {
                 };
                 tray.DoubleClick+=(s,e)=>restore();
                 menu.Items.Add("打开住宅 IP 助手",null,(s,e)=>restore());
-                menu.Items.Add("退出（断开 Firefox 入口）",null,(s,e)=>app.Shutdown());
+                menu.Items.Add("退出（停止监控并断开 Firefox 入口）",null,(s,e)=>app.Shutdown());
                 host.Win.Closing+=(s,e)=>{
                     if(host.busy){e.Cancel=true;host.Toast("正在核对状态，请稍候");return;}
-                    if(host.state!=null && (host.state.enabled || host.state.active!="off" || host.state.pending || host.state.firefoxStatus!=null)){
+                    if(host.state!=null && (host.state.enabled || host.state.active!="off" || host.state.pending || host.state.hasProcessGuard || host.state.firefoxStatus!=null)){
                         e.Cancel=true;host.CloseDialog();host.Win.Hide();tray.Visible=true;
                         tray.ShowBalloonTip(2500,"RelayHarbor","已收至托盘，当前路由仍保留。",Forms.ToolTipIcon.Info);
                     }

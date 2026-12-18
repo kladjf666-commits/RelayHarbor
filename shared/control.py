@@ -120,15 +120,18 @@ class Local(http.client.HTTPConnection):
         self.sock.settimeout(6)
         self.sock.connect(endpoint)
 
-def call(path, payload=None):
+def call(path, payload=None, *, method=None):
     c=Local('localhost')
     try:
-        if payload is None: c.request('GET',path,headers={'Connection':'close'})
+        if method=='DELETE' and re.fullmatch(r'/connections/[A-Za-z0-9-]{1,128}',path):
+            c.request('DELETE',path,headers={'Connection':'close'})
+        elif method is not None: raise ValueError('invalid operation')
+        elif payload is None: c.request('GET',path,headers={'Connection':'close'})
         else: c.request('PUT',path,json.dumps({'payload':payload},ensure_ascii=False).encode(),{'Content-Type':'application/json','Connection':'close'})
         resp=c.getresponse()
         if resp.status not in (200,204): raise ValueError()
         with resp:
-            return json.loads(resp.read()) if payload is None else None
+            return json.loads(resp.read()) if payload is None and method is None else None
     finally: c.close()
 
 # The disk copy belongs to Verge. Only the running core gets the extra hop.

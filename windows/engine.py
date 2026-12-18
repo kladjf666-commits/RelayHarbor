@@ -16,6 +16,7 @@ if not (HERE/'control.py').exists() and HERE.name == 'windows':
     sys.path.insert(0, str(HERE.parent/'shared'))
 import control
 import routing
+import guard
 import firefox_binding as firefox
 
 
@@ -82,14 +83,16 @@ def fingerprint(data):
 
 def rule_signature(items):
     # Ignore live counters. A matching mode tag alone cannot certify loaded rules.
-    return fingerprint(json.dumps([(r['type'],r.get('payload'),r['proxy']) for r in items]))
+    return fingerprint(json.dumps([(r['type'],r.get('payload'),r['proxy']) +
+                                    ((True,) if (r.get('extra') or {}).get('disabled') else ()) for r in items]))
 
 
 class Engine:
-    def __init__(self, folder, api, config):
+    def __init__(self, folder, api, config, standby=None):
         self.file = folder/'state.bin'
         self.pending = folder/'applying'
         self.api, self.config = api, config
+        self.standby = standby
         self.live = None
         self.error = ''
         self.ready = False
@@ -125,6 +128,42 @@ class Engine:
         except Exception:
             self.error = '未连接到 Clash Verge，请检查本地控制接口。'
 
+    def deny(self, targets):
+        """Replace volatile policy with deny-only overrides and retire existing app flows."""
+        try:
+            self.ensure_denied(targets)
+        finally:
+            guard.close_connections(self.api,targets)
+        settings=self.api('/configs')
+        return (settings['mode'].lower()=='rule' and settings.get('find-process-mode')=='always'
+                and guard.rejected(self.api('/rules')['rules'],targets))
+
+    def ensure_denied(self, targets):
+        settings=self.api('/configs')
+        items=self.api('/rules')['rules']
+        if (settings.get('mode','').lower()!='rule' or settings.get('find-process-mode')!='always'
+                or not guard.rejected(items,targets)):
+            text=self.config.read_text(encoding='utf-8-sig')
+            base=control.native(guard.clean(text),dict(settings,mode='rule'))
+            apps=[dict(path=path,policy='residential',adapter='process') for path in targets]
+            payload=routing.compile_policy(base,{},None,'off',apps)
+            if text!=self.config.read_text(encoding='utf-8-sig'):
+                raise Problem('Verge 配置正在变化，无法确认阻断。')
+            self.api('/configs?force=false',payload)
+
+    @staticmethod
+    def valid_exit(s,db):
+        if not s['enabled']:
+            return True
+        proxy=(s.get('entry') or {}).get('proxy')
+        node=db.get(proxy,{})
+        if (not proxy or not proxy.startswith(routing.TAG)
+                or node.get('type','').lower() not in ('http','socks5')
+                or not node.get('dialer-proxy') or node.get('dialer-proxy')!=s.get('front')):
+            return False
+        routing.check_front(node['dialer-proxy'],db)
+        return True
+
     def snapshot(self):
         s = self.state
         p = dict(s['profile'] or {})
@@ -132,13 +171,38 @@ class Engine:
         live = self.live[0] if self.live else 'off'
         wanted = s['mode'] if s['enabled'] else 'off'
         synced = self.ready and live == wanted and not self.pending.exists()
-        if synced and (s['enabled'] or self.process_guard(s)):
-            synced = (s['source'] == fingerprint(self.config.read_text(encoding='utf-8-sig'))
-                      and s.get('rules') == rule_signature(self.api('/rules')['rules']))
+        targets=guard.paths(s['apps'])
+        protected=False
+        locked=False
+        try:
+            if self.ready and (s['enabled'] or targets):
+                text=self.config.read_text(encoding='utf-8-sig')
+                protected=bool(targets and self.standby and self.standby.matches(text,targets))
+                synced = (synced and s['source']==fingerprint(text)
+                          and (not targets or ((not self.standby or protected)
+                               and self.settings.get('find-process-mode')=='always'
+                               and self.valid_exit(s,self.db)))
+                          and s.get('rules')==rule_signature(self.api('/rules')['rules']))
+        except Exception:
+            synced=False
         info = self.error
-        if not synced and not info:
+        if targets and not synced:
+            try:
+                locked=self.deny(targets)
+                if locked:
+                    live='off'
+            except Exception:
+                locked=False
+            if locked:
+                info=('已拒绝 Clash 识别到的仅住宅应用连接。'+
+                      ('请核对前置节点，在运行详情重新应用。' if protected else
+                       '请在运行详情应用保护，写入 Verge 重载拒绝规则。'))
+            else:
+                info='无法确认阻断，请暂停仅住宅应用。'+(info or '请检查 Clash 控制接口。')
+        elif not synced and not info:
             info = '运行配置已变化，请重新应用或关闭住宅。'
-        return dict(rev=s['rev'], enabled=s['enabled'], pending=self.pending.exists(),
+        return dict(rev=s['rev'], enabled=s['enabled'], pending=self.pending.exists(),locked=locked,
+                    guarded=protected,hasProcessGuard=bool(targets),
                     mode=s['mode'], ready=self.ready,
                     active=live, synced=synced, message=info, profile=p, apps=s['apps'],
                     tun=bool(((getattr(self,'settings',None) or {}).get('tun') or {}).get('enable')))
@@ -147,12 +211,12 @@ class Engine:
     def process_guard(s):
         return any(a.get('adapter')=='process' for a in s['apps'])
 
-    def apply(self, s, networks):
+    def apply(self, s, networks, transaction):
         if not self.ready:
             raise Problem(self.error)
         text = self.config.read_text(encoding='utf-8-sig')
         mode = s['mode'] if s['enabled'] else 'off'
-        base = control.native(text, self.settings)
+        base = control.native(guard.clean(text), self.settings)
         if s['enabled'] and not s['profile']:
             raise Problem('请先保存住宅代理。')
         node = endpoint(s['profile']) if s['enabled'] else None
@@ -166,6 +230,14 @@ class Engine:
             raise Problem('当前订阅或应用路径不支持安全改写，未应用。')
         if text != self.config.read_text(encoding='utf-8-sig'):
             raise Problem('订阅已更换，请刷新后重试。')
+        previous=guard.paths(self.state['apps'])
+        targets=guard.paths(s['apps'])
+        if self.standby and (previous or targets):
+            self.standby.install(targets,transaction)
+            updated=self.config.read_text(encoding='utf-8-sig')
+            if guard.clean(updated).rstrip()!=guard.clean(text).rstrip():
+                raise Problem('Verge 运行配置已更换，请重新应用。')
+            text=updated
         save_atomic(self.pending, str(s['rev']).encode('ascii'))
         self.api('/configs?force=false', payload)
         after = self.api('/proxies')['proxies']
@@ -183,25 +255,36 @@ class Engine:
             expected=[]
             for app in s['apps']:
                 if app['policy']=='original' and s['enabled']:
-                    expected.extend([routing.ORIGINAL, 'REJECT'])
+                    expected.extend([('subrules','(PROCESS-PATH,'+app['path']+')',routing.ORIGINAL),
+                                     ('processpath',app['path'],'REJECT')])
                 elif app.get('adapter')=='process':
                     if s['enabled']:
-                        expected.append(entry['proxy'])
-                    expected.append('REJECT')
-            ok &= [r['proxy'] for r in rules[:len(expected)]] == expected
+                        expected.append(('processpath',app['path'],entry['proxy']))
+                    expected.append(('processpath',app['path'],'REJECT'))
+            ok &= len(rules)>=len(expected)
+            for r,(kind,path,proxy) in zip(rules,expected):
+                ok &= (r['type'].lower()==kind and r['proxy']==proxy and
+                       r.get('payload','').casefold()==path.casefold() and not (r.get('extra') or {}).get('disabled'))
             if entry:
                 ok &= entry['proxy'] in after
+        if targets:
+            s['front']=control.global_front(control.rule_list(control.body(base,'rules')),self.db) if entry else None
+            ok &= self.valid_exit(s,after)
+            ok &= self.api('/configs').get('find-process-mode')=='always'
+            guard.close_connections(self.api,targets)
         if not ok or self.api('/configs')['mode'].lower() != 'rule':
             raise Problem('内核回读不符，不能确认路由。请关闭住宅并检查配置。')
         if text != self.config.read_text(encoding='utf-8-sig'):
             raise Problem('应用期间订阅发生变化，请刷新。')
         s['source'] = fingerprint(text) if s['enabled'] or self.process_guard(s) else ''
+        self.settings=self.api('/configs')
+        self.db=after
         self.live = live
 
     def execute(self, cmd, firefox_port=None):
         self.inspect()
         action = cmd['action']
-        if action == 'read':
+        if action in ('read','watch'):
             return self.snapshot()
         s = dict(self.state)
         if cmd['rev'] != s['rev']:
@@ -269,11 +352,22 @@ class Engine:
             changed = True
         else:
             raise Problem('无效操作。')
-        with mutation:
-            if changed:
-                self.apply(s, cmd.get('networks', []))
-            s['rev'] += 1
-            save_atomic(self.file, protect(json.dumps(s,ensure_ascii=False).encode('utf8')))
+        try:
+            with contextlib.ExitStack() as transaction:
+                with mutation:
+                    if changed:
+                        self.apply(s, cmd.get('networks', []), transaction)
+                    s['rev'] += 1
+                    save_atomic(self.file, protect(json.dumps(s,ensure_ascii=False).encode('utf8')))
+                transaction.pop_all()
+        except Exception as exc:
+            previous=guard.paths(self.state['apps'])
+            if changed and previous:
+                with contextlib.suppress(Exception):
+                    self.deny(previous)
+            if isinstance(exc,guard.Conflict):
+                raise Problem(str(exc)) from exc
+            raise
         if changed:
             self.pending.unlink(missing_ok=True)
         self.state = s
@@ -288,7 +382,7 @@ def run(cmd,port=None):
     with (folder/'writer.lock').open('a+b') as lock:
         lock.seek(0)
         msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
-        engine=Engine(folder,control.call,control.CONFIG)
+        engine=Engine(folder,control.call,control.CONFIG,guard.Standby(control.CONFIG))
         reply=engine.execute(cmd,port)
         return reply,engine.state
 

@@ -27,8 +27,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 if '--packaged' in sys.argv:
     sys.argv.remove('--packaged')
-    bundle=Path(__file__).resolve().parents[1]/'build'/'RelayHarbor'
-    modules=('browser_proxy','control','firefox_binding','routing','engine','strict','relay')
+    bundle=Path(__file__).resolve().parents[1]/'build'/os.environ.get('RH_TEST_BUNDLE','RelayHarbor')
+    modules=('browser_proxy','control','firefox_binding','routing','engine','strict','relay','guard')
     for name in modules:
         if not (bundle/(name+'.py')).is_file():
             raise SystemExit('Missing packaged module: '+name)

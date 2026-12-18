@@ -15,9 +15,11 @@ import loopback as lab
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'windows'))
 import routing as router
 import control
+import guard
 import json
 from strict import StrictIngress
 from engine import Engine
+from relay import Session
 from unittest.mock import patch
 
 
@@ -61,6 +63,52 @@ class Routes(unittest.TestCase):
         self.addCleanup(test.shutdown)
         return test
 
+    def select(self,name):
+        con=lab.http.client.HTTPConnection('127.0.0.1',self.api_port,timeout=4)
+        try:
+            con.request('PUT','/proxies/Select',json.dumps({'name':name}),{'Content-Type':'application/json'})
+            self.assertEqual(con.getresponse().status,204)
+        finally:
+            con.close()
+
+    def check_ordinary_app(self, proxy):
+        # Different EXE. Feed only the isolated mixed port, never the system proxy.
+        cmd=r'''
+        $c=[Net.Sockets.TcpClient]::new("127.0.0.1",PORT)
+        $s=$c.GetStream()
+        $s.ReadTimeout=3000
+        $data="CONNECT example.invalid:443 HTTP/1.1\nHost: example.invalid:443\n\nGET / HTTP/1.1\nHost: example.invalid\n\n"
+        $b=[Text.Encoding]::ASCII.GetBytes($data.Replace('\n', [Environment]::NewLine))
+        $s.Write($b,0,$b.Length)
+        $r=[IO.StreamReader]::new($s)
+        if($r.ReadToEnd() -notmatch '204 No Content'){exit 1}
+        $c.Dispose()
+        '''.replace('PORT',str(self.mixed))
+        proxy.calls.clear()
+        subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-Command',cmd],
+                       check=True,timeout=8,creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(proxy.calls,[(b'example.invalid:443',False)])
+
+    async def check_monitor(self,send,base):
+        done=asyncio.Event()
+        loop=asyncio.get_running_loop()
+        def execute(cmd,port):
+            reply=send(cmd['action'])
+            if cmd['action']=='watch' and reply.get('locked'):
+                loop.call_soon_threadsafe(done.set)
+            return reply,{}
+        session=Session(execute,self.api)
+        self.assertTrue((await session.command({'action':'read'}))['synced'])
+        task=asyncio.create_task(session.monitor())
+        try:
+            self.api('/configs?force=false',base)
+            await asyncio.wait_for(done.wait(),5)
+            self.assertEqual(self.api('/rules')['rules'][0]['proxy'],'REJECT')
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+            await session.stop()
+
     def test_windows(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -70,6 +118,9 @@ class Routes(unittest.TestCase):
         proxy = self.server(lab.LocalProxy)
         origin = self.server(lab.LocalOrigin)
         port = origin.server_address[1]
+        offline=socket.socket()
+        self.addCleanup(offline.close)
+        offline.bind(('127.0.0.1',0))
         config = root/'config.yaml'
         base = f"""mode: rule
 mixed-port: {self.mixed}
@@ -87,11 +138,17 @@ proxies:
   type: http
   server: 127.0.0.1
   port: {proxy.server_address[1]}
+- name: Down
+  type: http
+  server: 127.0.0.1
+  port: {offline.getsockname()[1]}
 proxy-groups:
 - name: Select
   type: select
   proxies:
   - Front
+  - Down
+  - DIRECT
 sub-rules:
   Basic:
   - DOMAIN,blocked.invalid,REJECT
@@ -103,6 +160,10 @@ rules:
 - MATCH,Select
 """
         config.write_text(base,encoding='utf8')
+        standby=guard.Standby(config)
+        standby.file.parent.mkdir()
+        original=b'function main(config) {\r\n  return config;\r\n}\r\n'
+        standby.file.write_bytes(original)
         process = subprocess.Popen([str(core),'-d',str(root),'-f',str(config)],
             cwd=root, stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW)
@@ -143,7 +204,7 @@ rules:
             rev=0
             def send(name, **args):
                 nonlocal rev
-                result = Engine(root,self.api,config).execute(dict(action=name,rev=rev,**args))
+                result = Engine(root,self.api,config,standby).execute(dict(action=name,rev=rev,**args))
                 rev=result['rev']
                 return result
             send('save',type='http',server='127.0.0.1',port='39002',username='local',password='fixture')
@@ -162,11 +223,62 @@ rules:
                     send('on')
                 proxy.calls.clear()
                 asyncio.run(self.check_process_policy(proxy))
+                self.assertTrue(send('read')['guarded'])
+                self.select('Down')
+                proxy.calls.clear()
+                with socket.create_connection(('127.0.0.1',self.mixed),timeout=6) as sock:
+                    sock.sendall(b'CONNECT 127.0.0.1:'+str(port).encode()+b' HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
+                    try:
+                        sock.recv(1024)
+                        sock.sendall(b'GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
+                        self.assertFalse(sock.recv(1024))
+                    except ConnectionError:
+                        pass
+                self.assertEqual(origin.calls,[])
+                self.assertEqual(proxy.calls,[])
+                self.select('Front')
+                asyncio.run(self.check_process_policy(proxy))
+                self.api('/configs?force=false',config.read_text(encoding='utf8'))
+                proxy.calls.clear()
+                with socket.create_connection(('127.0.0.1',self.mixed),timeout=3) as sock:
+                    sock.sendall(b'CONNECT example.invalid:443 HTTP/1.1\r\nHost: example.invalid:443\r\n\r\n')
+                    try:
+                        sock.recv(1024)
+                        sock.sendall(b'GET / HTTP/1.1\r\nHost: example.invalid\r\n\r\n')
+                        self.assertFalse(sock.recv(1024))
+                    except ConnectionError:
+                        pass
+                self.assertEqual(proxy.calls,[])
+                self.check_ordinary_app(proxy)
+                blocked=send('watch')
+                self.assertTrue(blocked['locked'],blocked['message'])
+                self.assertFalse(blocked['synced'])
+                self.check_ordinary_app(proxy)
+                self.assertTrue(send('on')['synced'])
+            self.select('DIRECT')
+            self.assertTrue(send('watch')['locked'])
+            self.select('Front')
+            self.assertTrue(send('on')['synced'])
+            with socket.create_connection(('127.0.0.1',self.mixed),timeout=3) as client:
+                proxy.connected=threading.Event()
+                client.sendall(b'CONNECT example.invalid:443 HTTP/1.1\r\nHost: example.invalid:443\r\n\r\n')
+                self.assertIn(b'200',client.recv(1024))
+                client.sendall(b'GET ')
+                self.assertTrue(proxy.connected.wait(3))
+                self.assertTrue(any((i['metadata'].get('processPath') or '').lower()==sys.executable.lower()
+                                    for i in self.api('/connections')['connections']),self.api('/connections')['connections'])
+                asyncio.run(self.check_monitor(send,base))
+                try:
+                    self.assertFalse(client.recv(1))
+                except ConnectionError:
+                    pass
+            self.assertTrue(send('on')['synced'])
             send('off')
             self.assertEqual(self.api('/rules')['rules'][0]['proxy'],'REJECT')
             send('remove',path=result['apps'][0]['path'])
             self.assertEqual(self.api('/rules')['rules'][0]['proxy'],'Basic')
             self.assertEqual(config.read_text(encoding='utf8'),base)
+            self.assertEqual(standby.file.read_bytes(),original)
 
     async def check_process_policy(self,proxy):
         # Original subscription rejects this target; the app override must win.

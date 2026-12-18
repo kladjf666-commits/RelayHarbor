@@ -45,7 +45,13 @@ class LocalProxy(socketserver.StreamRequestHandler):
             self.wfile.write(b'HTTP/1.1 200 Connection Established\r\n\r\n')
             if target != b'127.0.0.1:39002':
                 break
-        if self.rfile.readline().startswith((b'GET ', b'HEAD ')):
+        if hasattr(self.server,'connected'):
+            self.server.connected.set()
+        try:
+            request=self.rfile.readline()
+        except ConnectionResetError:
+            return
+        if request.startswith((b'GET ', b'HEAD ')):
             self.wfile.write(b'HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n')
 
 
@@ -58,11 +64,11 @@ class LocalOrigin(socketserver.StreamRequestHandler):
 
 
 class LocalCore(unittest.TestCase):
-    def api(self, path, payload=None):
+    def api(self, path, payload=None, *, method=None):
         conn = http.client.HTTPConnection('127.0.0.1', self.api_port, timeout=4)
         try:
             if payload is None:
-                conn.request('GET', path)
+                conn.request(method or 'GET', path)
             else:
                 conn.request('PUT', path, json.dumps({'payload': payload}), {'Content-Type': 'application/json'})
             response = conn.getresponse()

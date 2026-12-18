@@ -22,6 +22,8 @@ class Session:
         self.hold=False
         self.note=''
         self.record=None
+        self.watch=False
+        self.serial=asyncio.Lock()
 
     async def stop(self):
         if self.gate:
@@ -40,10 +42,14 @@ class Session:
         self.gate=gate
 
     async def command(self,cmd):
+        async with self.serial:
+            return await self._command(cmd)
+
+    async def _command(self,cmd):
         action=cmd['action']
         if action=='off':
             self.hold=True
-        if self.gate and action!='read':
+        if self.gate and action not in ('read','watch'):
             self.gate.revoke()
         adding=(action in ('add','change') and cmd.get('policy')=='residential' and
                 Path(cmd.get('path','')).name.lower()=='firefox.exe')
@@ -52,6 +58,7 @@ class Session:
             if new:
                 await self.start(0)
             reply,state=await asyncio.to_thread(self.execute,cmd,self.port)
+            self.watch=bool(reply.get('hasProcessGuard'))
         except Exception:
             if new:
                 await self.stop()
@@ -92,6 +99,13 @@ class Session:
     async def monitor(self):
         while True:
             await asyncio.sleep(1)
+            if self.watch and not self.serial.locked():
+                try:
+                    await self.command({'action':'watch'})
+                except Exception:
+                    # Keep checking after controller restarts and temporary I/O failures.
+                    if self.gate:
+                        self.gate.revoke()
             gate=self.gate
             if not gate or not gate.pinned:
                 continue

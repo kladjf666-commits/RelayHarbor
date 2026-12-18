@@ -20,7 +20,7 @@ $common = @('/nologo','/optimize+','/utf8output','/codepage:65001',
 & $csc /target:winexe "/out:$out\RelayHarbor.exe" @common
 if ($LASTEXITCODE) { throw 'Compilation failed' }
 foreach ($path in @("$root\shared\control.py","$root\shared\browser_proxy.py","$PSScriptRoot\engine.py","$PSScriptRoot\routing.py",
-                     "$PSScriptRoot\strict.py","$PSScriptRoot\firefox_binding.py","$PSScriptRoot\relay.py")) {
+                     "$PSScriptRoot\strict.py","$PSScriptRoot\firefox_binding.py","$PSScriptRoot\relay.py","$PSScriptRoot\guard.py")) {
     Copy-Item -LiteralPath $path -Destination $out -Force
 }
 [IO.File]::WriteAllText("$out\python.path",$python)
