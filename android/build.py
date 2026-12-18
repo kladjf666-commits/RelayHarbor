@@ -81,7 +81,7 @@ def main():
         run(java,"-cp",tools/"lib/d8.jar","com.android.tools.r8.D8","--min-api","29","--lib",platform,
             "--output",t,t/"app.jar",jar)
         for abi, source in deps.items():
-            apk=OUT/f"RelayHarbor-0.1.2-{abi}.apk"
+            apk=OUT/f"RelayHarbor-0.2.0-{abi}.apk"
             shutil.copyfile(t/"base.apk",t/"raw.apk")
             with zipfile.ZipFile(source) as src,zipfile.ZipFile(t/"raw.apk","a",zipfile.ZIP_DEFLATED) as z:
                 for item in t.glob("classes*.dex"):

@@ -23,7 +23,8 @@ public final class MainActivity extends Activity {
     static final int VPN=71,FILE=72;
     Profile p;
     int page;
-    boolean busy,registered,resumed,selectingRefresh;
+    boolean busy,registered,resumed;
+    String fileTarget="";
     Runnable trafficTick;
     String error="";
     String selectedGroup="";
@@ -39,7 +40,7 @@ public final class MainActivity extends Activity {
     };
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
-        if(state!=null){page=state.getInt("tab");selectingRefresh=state.getBoolean("selectingRefresh");}
+        if(state!=null){page=state.getInt("tab");fileTarget=state.getString("fileTarget","");}
         root=col();
         root.setBackgroundColor(BG);
         if(Build.VERSION.SDK_INT>=30){
@@ -67,7 +68,7 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
     @Override protected void onSaveInstanceState(Bundle b){
-        super.onSaveInstanceState(b);b.putInt("tab",page);b.putBoolean("selectingRefresh",selectingRefresh);
+        super.onSaveInstanceState(b);b.putInt("tab",page);b.putString("fileTarget",fileTarget);
     }
     @Override public void onBackPressed(){if(page!=0)tab(0);else super.onBackPressed();}
     void tab(int n){page=n;error="";render();scroll.scrollTo(0,0);}
@@ -294,7 +295,7 @@ public final class MainActivity extends Activity {
         }else if(request==FILE&&result==RESULT_OK&&data!=null&&data.getData()!=null){
             Uri uri=data.getData();
             if(!"content".equals(uri.getScheme()))return;
-            importProfile("",uri,selectingRefresh);
+            importProfile("",uri,fileTarget,"");
         }
     }
 
@@ -303,7 +304,6 @@ public final class MainActivity extends Activity {
         final LinearLayout body=col(), base=col();
         final ScrollView pane=new ScrollView(MainActivity.this);
         final TextView warning=text("",14,RED,false);
-        final int height=getResources().getDisplayMetrics().heightPixels;
         Sheet(String title){
             if(sheet!=null)sheet.dismiss();sheet=dialog;
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -318,14 +318,35 @@ public final class MainActivity extends Activity {
         void warn(String msg){warning.setText(msg);warning.setVisibility(View.VISIBLE);}
         void show(String title,Runnable accept,int goal){
             if(accept!=null)add(base,button(title,true,accept),12);
-            dialog.setContentView(base);
+            // Measure against the area above the keyboard, including on edge-to-edge Android 15.
+            FrameLayout surround=new FrameLayout(MainActivity.this){
+                @Override protected void onMeasure(int widthSpec,int heightSpec){
+                    int width=MeasureSpec.getSize(widthSpec)-getPaddingLeft()-getPaddingRight();
+                    int height=MeasureSpec.getSize(heightSpec)-getPaddingTop()-getPaddingBottom();
+                    FrameLayout.LayoutParams params=(FrameLayout.LayoutParams)base.getLayoutParams();
+                    params.width=Math.max(1,Math.min(dp(520),width-dp(24)));
+                    params.height=Math.max(1,Math.min((int)(height*.85f),dp(goal)));
+                    super.onMeasure(widthSpec,heightSpec);
+                }
+            };
+            surround.setOnClickListener(v->dialog.dismiss());
+            base.setClickable(true);
+            surround.addView(base,new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.CENTER));
+            dialog.setContentView(surround);
             Window w=dialog.getWindow();
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            if(Build.VERSION.SDK_INT>=30){
+                w.setDecorFitsSystemWindows(false);
+                surround.setOnApplyWindowInsetsListener((v,insets)->{
+                    Insets edges=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout()|WindowInsets.Type.ime());
+                    v.setPadding(edges.left,edges.top,edges.right,edges.bottom);
+                    return insets;
+                });
+            }
             dialog.show();
-            int width=Math.min(dp(520),getResources().getDisplayMetrics().widthPixels-dp(24));
-            w.setLayout(width,Math.min((int)(height*.85),dp(goal)));
+            w.setLayout(MATCH,MATCH);
             w.setDimAmount(.45f);
         }
         EditText input(String title,String hint,String value,boolean secret){
@@ -372,38 +393,53 @@ public final class MainActivity extends Activity {
                 x.pass=entry.pass;if(enable)x.residential=true;});
         },592);
     }
-    void chooseFile(boolean refresh){
-        selectingRefresh=refresh;
+    void chooseFile(String key){
+        fileTarget=key;
         Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         startActivityForResult(i,FILE);
     }
-    void refreshSubscription(){
-        if(!p.url.isEmpty())importProfile(p.url,null,true);
-        else if(!p.document.isEmpty())importProfile("",Uri.parse(p.document),true);
+    void refreshSubscription(Subscription item){
+        if(!item.url.isEmpty())importProfile(item.url,null,item.id,"");
+        else if(!item.document.isEmpty())importProfile("",Uri.parse(item.document),item.id,"");
         else{
             Toast.makeText(this,"请重新选择源文件，之后可直接刷新",Toast.LENGTH_LONG).show();
-            chooseFile(true);
+            chooseFile(item.id);
         }
     }
     void subscription(){
         LinearLayout box=card();
         boolean ready=!p.yaml.isEmpty();
-        heading(box,"Clash 订阅",ready?p.label:"使用 Clash Meta 格式的 HTTPS 订阅链接，或从手机导入 YAML 文件。");
         if(ready){
-            if(p.refreshed>0)add(box,text("上次更新  "+date(p.refreshed,"yyyy-MM-dd HH:mm:ss"),13,MUTED,false),8);
-            add(box,button("刷新订阅",true,this::refreshSubscription),16);
-            LinearLayout other=row();other.setBaselineAligned(false);
-            grow(other,button("更换链接",false,this::url),0);
-            grow(other,button("从文件导入",false,()->chooseFile(false)),8);
-            add(box,other,8);
+            LinearLayout head=row();
+            grow(head,text(p.title(),19,INK,true),0);
+            TextView badge=text("当前订阅",12,GREEN,true);
+            badge.setBackground(bg(0xffdef6ef,12));pad(badge,12,4);head.addView(badge);
+            add(box,head,0);add(box,label(p.label),8);
+            if(p.refreshed>0)add(box,text("上次更新  "+date(p.refreshed,"yyyy-MM-dd HH:mm"),13,MUTED,false),4);
+            LinearLayout actions=row();
+            grow(actions,button("刷新订阅",true,()->refreshSubscription(p)),0);
+            grow(actions,button("管理",false,()->manage(p)),8);
+            add(box,actions,16);
+            LinearLayout list=card(),bar=row();
+            grow(bar,text("其他订阅  "+p.saved.size(),17,INK,true),0);
+            bar.addView(button("＋ 添加",false,this::addSource));
+            add(list,bar,0);
+            if(!p.saved.isEmpty())bar.setPadding(0,0,0,dp(12));
+            if(p.saved.isEmpty())add(list,label("可继续添加链接或文件。添加后再切换，当前连接保持不变。"),12);
+            for(Subscription item:p.saved.values()){
+                line(list);
+                String sub=item.label+(item.balance().isEmpty()?"":"\n"+item.balance());
+                add(list,entry(item.title(),sub,"切换 / 管理  ›",()->manage(item)),0);
+            }
             usageCard();
         }else{
-            add(box,button("导入订阅链接",true,this::url),16);
-            add(box,button("从文件导入",false,()->chooseFile(false)),8);
+            heading(box,"添加第一份订阅","使用 Clash Meta 格式的 HTTPS 订阅链接，或从手机导入 YAML 文件。");
+            add(box,button("导入订阅链接",true,()->url(null)),16);
+            add(box,button("从文件导入",false,()->chooseFile("")),8);
             add(box,text("请只使用信任的订阅。节点选择与测速位于首页。",13,MUTED,false),12);
         }
-        add(content,text("RelayHarbor  0.1.2   ·   Mihomo / CMFA 2.11.38",12,MUTED,false),16);
+        add(content,text("RelayHarbor  0.2.0   ·   Mihomo / CMFA 2.11.38",12,MUTED,false),16);
         add(content,button("开源许可",false,()->{
             Sheet s=new Sheet("开源许可");
             try{add(s.body,label(Vault.read(getAssets().open("NOTICE.md"))+"\n\n"+Vault.read(getAssets().open("COPYING"))
@@ -412,15 +448,85 @@ public final class MainActivity extends Activity {
             s.show("",null,600);
         }),12);
     }
-    void url(){
-        Sheet d=new Sheet("导入订阅");
+    void addSource(){
+        Sheet d=new Sheet("添加订阅");
+        add(d.body,label("每份订阅独立保存节点选择、前置和用量。"),0);
+        add(d.body,button("导入订阅链接",true,()->url(null)),16);
+        add(d.body,button("从文件导入",false,()->{d.dialog.dismiss();chooseFile("");}),8);
+        d.show("",null,292);
+    }
+    void url(Subscription item){
+        Sheet d=new Sheet(item==null?"添加在线订阅":"更换订阅链接");
+        EditText title=d.input("订阅名称","选填，例如日常线路",item==null?"":item.title(),false);
+        title.setFilters(new InputFilter[]{new InputFilter.LengthFilter(40)});
         EditText input=d.input("HTTPS 链接","https://…","",true);
         add(d.body,label("订阅可能包含私人令牌。链接只用于下载配置，不会显示在首页。"),12);
         d.show("导入并检查",()->{
             String u=value(input);
             if(!u.startsWith("https://")){d.warn("请填写 HTTPS 订阅地址");return;}
-            d.dialog.dismiss();importProfile(u,null,u.equals(p.url));
-        },336);
+            d.dialog.dismiss();importProfile(u,null,item==null?"":item.id,value(title));
+        },432);
+    }
+    void switchSource(String id){
+        if(id.equals(p.id))return;
+        task(()->{
+            Profile next=Vault.load(this);
+            next.activate(id);next.compile();
+            HarborVpn.save(this,next);
+            return next;
+        },next->{
+            p=next;selectedGroup="";
+            Toast.makeText(this,"已切换至 "+p.title(),Toast.LENGTH_SHORT).show();
+        });
+    }
+    void manage(Subscription item){
+        boolean current=item==p;
+        Sheet d=new Sheet(current?"管理当前订阅":"切换与管理");
+        heading(d.body,item.title(),item.label);
+        if(item.refreshed>0)add(d.body,label("上次更新  "+date(item.refreshed,"yyyy-MM-dd HH:mm")),4);
+        if(!item.balance().isEmpty())add(d.body,label(item.balance()),4);
+        if(item.usage.expires>0)add(d.body,label("到期  "+date(item.usage.expires,"yyyy-MM-dd")),4);
+        add(d.body,entry("刷新订阅","","更新  ›",()->{d.dialog.dismiss();refreshSubscription(item);}),8);
+        line(d.body);
+        add(d.body,entry("重命名","","编辑  ›",()->rename(item)),0);
+        line(d.body);
+        add(d.body,entry("更换链接","","HTTPS  ›",()->url(item)),0);
+        line(d.body);
+        add(d.body,entry("重新选择文件","","YAML  ›",()->{d.dialog.dismiss();chooseFile(item.id);}),0);
+        if(!current||p.saved.isEmpty()&&!HarborVpn.connected){
+            TextView remove=button("移除订阅",false,()->removeSource(item));remove.setTextColor(RED);
+            add(d.body,remove,12);
+        }else add(d.body,label(p.saved.isEmpty()?"断开 VPN 后可移除最后一份订阅。":"要移除当前订阅，请先切换到另一份。"),12);
+        if(!current&&HarborVpn.connected)add(d.body,label("切换会重新加载 VPN 规则，现有连接可能短暂中断。"),12);
+        d.show(current?"完成":"切换到此订阅",()->{d.dialog.dismiss();if(!current)switchSource(item.id);},592);
+    }
+    void rename(Subscription item){
+        Sheet d=new Sheet("重命名订阅");
+        EditText input=d.input("订阅名称","不超过 40 个字符",item.title(),false);
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(40)});
+        d.show("保存",()->{
+            String name=value(input);
+            if(name.isEmpty()){d.warn("请输入订阅名称");return;}
+            d.dialog.dismiss();
+            task(()->{
+                Profile x=Vault.load(this);x.get(item.id).name=name;Vault.save(this,x);return x;
+            },x->p=x);
+        },284);
+    }
+    void removeSource(Subscription item){
+        Sheet d=new Sheet("移除订阅");
+        add(d.body,label("移除「"+item.title()+"」及其节点选择和用量记录？手机中的原文件、住宅代理和应用策略都会保留。"),4);
+        d.show("确认移除",()->{
+            d.dialog.dismiss();
+            task(()->{
+                Profile x=Vault.load(this);
+                String doc=x.get(item.id).document;
+                x.removeSubscription(item.id,HarborVpn.connected||HarborVpn.busy);
+                Vault.save(this,x);
+                releaseUnused(x,doc);
+                return x;
+            },x->p=x);
+        },300);
     }
     String date(long millis,String pattern){
         return new java.text.SimpleDateFormat(pattern,Locale.CHINA).format(new Date(millis));
@@ -484,9 +590,36 @@ public final class MainActivity extends Activity {
             getContentResolver().releasePersistableUriPermission(Uri.parse(doc),Intent.FLAG_GRANT_READ_URI_PERMISSION);
         }catch(SecurityException ignored){}
     }
-    void importProfile(String address,Uri uri,boolean refresh){
+    void releaseUnused(Profile x,String doc){
+        if(doc.isEmpty()||doc.equals(x.document))return;
+        for(Subscription s:x.saved.values())if(s.document.equals(doc))return;
+        releaseFile(doc);
+    }
+    String localName(Uri uri){
+        String col=android.provider.OpenableColumns.DISPLAY_NAME;
+        try(android.database.Cursor c=getContentResolver().query(uri,new String[]{col},null,null,null)){
+            if(c!=null&&c.moveToFirst()){
+                String name=c.getString(0).replaceFirst("(?i)\\.(ya?ml|txt)$","").trim();
+                if(!name.isEmpty()&&name.length()<=40&&!name.contains("://"))return name;
+            }
+        }catch(RuntimeException ignored){}
+        return "本地订阅";
+    }
+    void importProfile(String address,Uri uri,String target,String title){
         task(()->{
             Profile x=Vault.load(this);
+            String active=x.id;
+            if(target.isEmpty()){
+                String base=title.isEmpty()?(uri==null?"在线订阅":localName(uri)):title;
+                x.insert(x.availableName(base));
+            }else{
+                x.activate(target);
+                if(!title.isEmpty())x.name=title;
+            }
+            for(Subscription other:x.saved.values()){
+                boolean duplicate=uri==null?address.equals(other.url):uri.toString().equals(other.document);
+                Profile.require(!duplicate,"此来源已添加，请刷新已有订阅");
+            }
             String previous=x.document,oldYaml=x.yaml;
             if(uri==null){
                 x.yaml=Vault.download(address,x);
@@ -502,9 +635,8 @@ public final class MainActivity extends Activity {
                 x.document=uri.toString();x.usage=Usage.parse(null);
             }
             x.url=address;
-            if(!refresh){x.choices.clear();x.front="";}
             Map<String,Object> c=x.parse();
-            if(refresh)x.reconcileSelectors(c);
+            x.reconcileSelectors(c);
             if(!x.front.isEmpty()&&!Profile.names(c).contains(x.front))x.front="";
             x.compile();
             x.label=(uri==null?"在线订阅":"本地 YAML")+"  ·  "+Profile.list(c.get("proxies")).size()+" 个节点  ·  "+
@@ -512,20 +644,26 @@ public final class MainActivity extends Activity {
             x.refreshed=System.currentTimeMillis();
             if(uri!=null)try{
                 getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            }catch(SecurityException ignored){x.document="";}
+            }catch(SecurityException ignored){
+                if(!previous.equals(x.document))x.document="";
+            }
+            String nextDoc=x.document;
             try{
-                if(refresh&&oldYaml.equals(x.yaml)&&c.get("proxy-providers")==null&&c.get("rule-providers")==null)Vault.save(this,x);
-                else HarborVpn.save(this,x);
+                if(!active.isEmpty()&&!active.equals(x.id)){
+                    x.activate(active);
+                    Vault.save(this,x);
+                }else if(oldYaml.equals(x.yaml)&&c.get("proxy-providers")==null&&c.get("rule-providers")==null){
+                    Vault.save(this,x);
+                }else HarborVpn.save(this,x);
             }catch(Exception e){
-                if(!previous.equals(x.document))releaseFile(x.document);
+                if(!previous.equals(nextDoc))releaseFile(nextDoc);
                 throw e;
             }
-            if(!previous.equals(x.document))releaseFile(previous);
+            releaseUnused(x,previous);
             return x;
         },x->{
             p=x;
-            if(!refresh)selectedGroup="";
-            Toast.makeText(this,refresh?"订阅已刷新":"订阅已导入",Toast.LENGTH_SHORT).show();
+            Toast.makeText(this,target.isEmpty()?(p.saved.isEmpty()?"订阅已导入":"已添加，当前订阅不变"):"订阅已更新",Toast.LENGTH_SHORT).show();
         });
     }
     String groupTitle(String key){return key.startsWith(Profile.TAG)?"订阅节点":key;}
@@ -561,6 +699,15 @@ public final class MainActivity extends Activity {
     void nodeCard(){
         Set<String> keys=HarborVpn.connected?HarborVpn.groups.keySet():p.preview.keySet();
         LinearLayout box=card();
+        if(!p.saved.isEmpty()){
+            add(box,entry(p.title(),"当前订阅","切换  ›",()->{
+                List<Item> options=new ArrayList<>();
+                options.add(new Item(p.title(),p.label,p.id));
+                for(Subscription s:p.saved.values())options.add(new Item(s.title(),s.label,s.id));
+                picker("切换订阅",options,p.id,i->switchSource(i.key));
+            }),0);
+            line(box);
+        }
         if(keys.isEmpty()){
             heading(box,"节点选择",HarborVpn.connected?"当前订阅没有可用的策略组。":"连接 VPN 后加载订阅的策略组与节点。");
             return;

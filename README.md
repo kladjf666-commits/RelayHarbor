@@ -7,10 +7,10 @@ RelayHarbor 让指定应用通过前置节点和住宅代理联网。你可以�
 | 平台 | 当前版本 | 安装与说明 |
 | --- | --- | --- |
 | Windows x64 | [2026.12.18 定版 · ZIP](https://github.com/kladjf666-commits/RelayHarbor/releases/download/windows-2026.12.18/RelayHarbor-Windows-2026.12.18-x64.zip) | 依赖本机 Clash Verge Rev 和 Python。完整解压后先运行 `Setup.cmd`，再打开 `RelayHarbor.exe`。[使用指南](windows/README.md) |
-| Android 10+ | [0.1.2 · ARM64 手机 APK](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-0.1.2/RelayHarbor-0.1.2-arm64-v8a.apk) · [x86_64 模拟器 APK](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-0.1.2/RelayHarbor-0.1.2-x86_64.apk) | 独立 VPN 测试版，直接导入 Clash Meta 订阅。[安装与限制](android/README.md) |
+| Android 10+ | [0.2.0 · ARM64 手机 APK](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-0.2.0/RelayHarbor-0.2.0-arm64-v8a.apk) · [x86_64 模拟器 APK](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-0.2.0/RelayHarbor-0.2.0-x86_64.apk) | 独立 VPN 测试版，支持保存多份 Clash Meta 订阅并在首页切换。[安装与使用](android/README.md) |
 | macOS | 尚未对齐 | 现有客户端保留供迁移，详见 [Mac 开发交接](macos/AGENTS.md) |
 
-在 [Windows 发布页](https://github.com/kladjf666-commits/RelayHarbor/releases/tag/windows-2026.12.18) 和 [Android 发布页](https://github.com/kladjf666-commits/RelayHarbor/releases/tag/android-0.1.2) 可查看对应源码和 SHA-256 校验值。Windows 是桌面端的功能基准。
+在 [Windows 发布页](https://github.com/kladjf666-commits/RelayHarbor/releases/tag/windows-2026.12.18) 和 [Android 发布页](https://github.com/kladjf666-commits/RelayHarbor/releases/tag/android-0.2.0) 可查看对应源码和 SHA-256 校验值。Windows 是桌面端的功能基准。
 
 ![Windows 规则模式下为 Firefox 单独设置仅住宅 IP，使用虚构的示例配置](assets/windows-home.png)
 
@@ -36,9 +36,10 @@ RelayHarbor 让指定应用通过前置节点和住宅代理联网。你可以�
 
 ## Android 快速开始
 
-1. 手机通常选 ARM64 安装包。0.1.2 与本项目的 0.1.1 使用同一测试签名，可覆盖安装。先停止其他 VPN 的自动连接。
-2. 在「订阅」导入 HTTPS 链接或本地 YAML，在首页选节点并连接 VPN。可在首页测速，在「订阅」刷新并查看服务商返回的用量。
-3. 配置住宅代理，在「应用」设置独立策略。**VPN 和住宅 IP 是两个独立开关**，断开 VPN 会解除应用保护。
+1. 手机通常选 ARM64 安装包。从 0.1.2 升级可直接覆盖安装，原订阅会保留为当前订阅。**不要先卸载**，否则会清除本机设置。
+2. 首次使用时，先停止其他 VPN 的自动连接。在「订阅」导入 HTTPS 链接或本地 YAML，到首页选择节点、连接 VPN 并测速。
+3. 在「订阅」点「＋ 添加」保存更多订阅。**每次启用一份**，在首页点当前订阅即可切换。各份订阅独立保存节点选择、住宅前置和服务商返回的用量。添加或刷新备用订阅不影响当前连接。[查看操作截图](android/README.md#020-多订阅)
+4. 配置住宅代理，在「应用」设置独立策略。这些设置由所有订阅共用。**VPN 和住宅 IP 是两个独立开关**，断开 VPN 会解除应用保护。
 
 ## 怎么选模式
 
@@ -56,7 +57,7 @@ RelayHarbor 让指定应用通过前置节点和住宅代理联网。你可以�
 
 ## 前置节点故障与恢复
 
-| 情况 | Windows 2026.12.18 | Android 0.1.2 |
+| 情况 | Windows 2026.12.18 | Android 0.2.0 |
 | --- | --- | --- |
 | 前置暂时不可达 | 住宅请求失败，链路恢复后可重试 | 同左，VPN 已连接不等于住宅可达 |
 | 前置切到直连、配置失效 | 尝试拒绝仅住宅应用并逐条关闭可识别的旧连接，其他应用按原订阅处理 | 切换时保留 VPN 接管。前置不安全时仅住宅应用被拒绝，其他应用按原订阅处理 |
@@ -75,7 +76,7 @@ RelayHarbor 让指定应用通过前置节点和住宅代理联网。你可以�
 | 路径 | 内容 |
 | --- | --- |
 | [windows/](windows/) | WPF 桌面程序、应用发现、路由编译、状态管理和 Firefox 入口 |
-| [android/](android/) | 独立 VPN、订阅导入、策略组选择和按包名分流 |
+| [android/](android/) | 独立 VPN、多订阅管理、策略组选择和按包名分流 |
 | [shared/](shared/) | Windows 和 macOS 复用的 Mihomo 控制接口、订阅改写和代理链路核验 |
 | [macos/](macos/) | 保留的 macOS 原生客户端与迁移说明，功能尚未对齐 Windows |
 | [tests/](tests/) | 单元测试、离屏界面测试、独立 Mihomo 和 Firefox 回环测试 |

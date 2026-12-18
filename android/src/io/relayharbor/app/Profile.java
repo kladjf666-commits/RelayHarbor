@@ -7,15 +7,54 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
 
 /** The imported subscription remains unchanged. Compile from a fresh copy on every apply. */
 @SuppressWarnings("unchecked")
-final class Profile {
+final class Profile extends Subscription {
     static final String TAG = "__RelayHarbor_", ORIGINAL = TAG+"original";
     static final int LIMIT = 6*1024*1024;
-    String yaml="", url="", label="", host="", port="1080", protocol="SOCKS5", user="", pass="", front="";
+    String host="",port="1080",protocol="SOCKS5",user="",pass="";
     boolean residential, global;
-    String document="";
-    long refreshed;
-    Usage usage=Usage.parse(null);
-    final Map<String,String> policies=new LinkedHashMap<>(), choices=new LinkedHashMap<>();
+    final Map<String,String> policies=new LinkedHashMap<>();
+    final Map<String,Subscription> saved=new LinkedHashMap<>();
+
+    Subscription get(String key){
+        Subscription item=id.equals(key)&&!id.isEmpty()?this:saved.get(key);
+        require(item!=null,"订阅已变更，请重新选择");
+        return item;
+    }
+    void activate(String key){
+        Subscription next=get(key);
+        if(next==this)return;
+        saved.remove(key);
+        if(!id.isEmpty()){
+            Subscription last=new Subscription();
+            last.copyFrom(this);
+            saved.put(id,last);
+        }
+        copyFrom(next);
+        preview.clear();
+    }
+    void insert(String title){
+        Subscription added=new Subscription();
+        added.id=UUID.randomUUID().toString();
+        added.name=title;
+        saved.put(added.id,added);
+        activate(added.id);
+    }
+    String availableName(String base){
+        String candidate=base;
+        Set<String> names=new HashSet<>();
+        if(!id.isEmpty())names.add(title());
+        for(Subscription sub:saved.values())names.add(sub.title());
+        for(int i=2;names.contains(candidate);i++)candidate=base+" "+i;
+        return candidate;
+    }
+    void removeSubscription(String key,boolean running){
+        Subscription gone=get(key);
+        if(gone==this){
+            require(saved.isEmpty(),"请先切换到其他订阅");
+            require(!running,"请先断开 VPN");
+            copyFrom(new Subscription());preview.clear();
+        }else saved.remove(key);
+    }
     // Nodes declared inline can be selected before the VPN or remote providers start.
     final Map<String,List<String>> preview=new LinkedHashMap<>();
     void reconcileSelectors(Map<String,Object> cfg){

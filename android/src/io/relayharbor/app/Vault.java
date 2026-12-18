@@ -14,6 +14,7 @@ import javax.crypto.*;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONObject;
+import org.json.JSONArray;
 
 /** Store credentials, source URL, subscription and preferences as one atomic encrypted record. */
 final class Vault {
@@ -29,13 +30,30 @@ final class Vault {
         return gen.generateKey();
     }
     private static AtomicFile file(Context ctx){return new AtomicFile(new File(ctx.getNoBackupFilesDir(),"profile.v1"));}
-    static synchronized void save(Context ctx,Profile p)throws Exception{
-        JSONObject data=new JSONObject().put("source",p.yaml).put("url",p.url).put("label",p.label)
+    private static JSONObject encode(Subscription p)throws Exception{
+        return new JSONObject().put("id",p.id).put("name",p.name).put("choices",new JSONObject(p.choices))
+            .put("source",p.yaml).put("url",p.url).put("label",p.label).put("front",p.front)
             .put("document",p.document).put("refreshed",p.refreshed)
-            .put("up",p.usage.up).put("down",p.usage.down).put("total",p.usage.total).put("expires",p.usage.expires)
+            .put("up",p.usage.up).put("down",p.usage.down).put("total",p.usage.total).put("expires",p.usage.expires);
+    }
+    private static void decode(JSONObject d,Subscription p)throws Exception{
+        p.yaml=d.getString("source");p.url=d.getString("url");p.label=d.getString("label");
+        // Stable ID until the first write migrates an existing 0.1.x record.
+        p.id=d.optString("id",p.yaml.isEmpty()?"":"original");
+        p.name=d.optString("name","");
+        p.document=d.optString("document","");p.refreshed=d.optLong("refreshed",0);
+        p.usage=new Usage(d.optLong("up",-1),d.optLong("down",-1),d.optLong("total",-1),d.optLong("expires",-1));
+        p.front=d.getString("front");
+        readMap(d.getJSONObject("choices"),p.choices);
+        Profile.require(p.id.isEmpty()?p.yaml.isEmpty():p.id.matches("original|[a-f0-9-]{36}"),"订阅标识无效");
+    }
+    static synchronized void save(Context ctx,Profile p)throws Exception{
+        JSONArray saved=new JSONArray();
+        for(Subscription item:p.saved.values())saved.put(encode(item));
+        JSONObject data=encode(p).put("saved",saved)
             .put("host",p.host).put("port",p.port).put("user",p.user).put("pass",p.pass)
-            .put("protocol",p.protocol).put("front",p.front).put("global",p.global)
-            .put("residential",p.residential).put("apps",new JSONObject(p.policies)).put("choices",new JSONObject(p.choices));
+            .put("protocol",p.protocol).put("global",p.global)
+            .put("residential",p.residential).put("apps",new JSONObject(p.policies));
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE,key());
         byte[] encrypted=cipher.doFinal(data.toString().getBytes(StandardCharsets.UTF_8));
@@ -52,13 +70,18 @@ final class Vault {
         Cipher c=Cipher.getInstance("AES/GCM/NoPadding");
         c.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,bytes,0,12));
         JSONObject d=new JSONObject(new String(c.doFinal(bytes,12,bytes.length-12),StandardCharsets.UTF_8));
-        p.yaml=d.getString("source");p.url=d.getString("url");p.label=d.getString("label");
-        p.document=d.optString("document","");p.refreshed=d.optLong("refreshed",0);
-        p.usage=new Usage(d.optLong("up",-1),d.optLong("down",-1),d.optLong("total",-1),d.optLong("expires",-1));
+        decode(d,p);
+        JSONArray saved=d.optJSONArray("saved");
+        for(int i=0;saved!=null&&i<saved.length();i++){
+            Subscription item=new Subscription();
+            decode(saved.getJSONObject(i),item);
+            Profile.require(!item.id.isEmpty()&&!item.id.equals(p.id)&&!p.saved.containsKey(item.id),"订阅记录重复");
+            p.saved.put(item.id,item);
+        }
         p.host=d.getString("host");p.port=d.getString("port");p.protocol=d.getString("protocol");
-        p.user=d.getString("user");p.pass=d.getString("pass");p.front=d.getString("front");
+        p.user=d.getString("user");p.pass=d.getString("pass");
         p.global=d.getBoolean("global");p.residential=d.getBoolean("residential");
-        readMap(d.getJSONObject("apps"),p.policies);readMap(d.getJSONObject("choices"),p.choices);
+        readMap(d.getJSONObject("apps"),p.policies);
         return p;
     }
     private static void readMap(JSONObject o,Map<String,String> m)throws Exception{

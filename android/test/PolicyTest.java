@@ -76,6 +76,26 @@ public final class PolicyTest {
         assert blocked.contains("DOMAIN,local.invalid,DIRECT")&&blocked.contains("MATCH,Select");
         assert !deny.payload.contains("example.invalid") && !deny.payload.contains(p.pass);
         assert Profile.bypass("Direct")&&Profile.bypass("PASS")&&!Profile.bypass("TestFront");
+        Profile many=new Profile();
+        many.insert("线路 A");
+        String a=many.id;
+        many.yaml=p.yaml;many.document="content://test/a";many.usage=u;
+        many.front="Select";many.choices.put("Select","Node");
+        many.policies.put("org.example.lock","only");many.host="fixture.invalid";many.residential=true;
+        many.insert(many.availableName("线路 A"));
+        String b=many.id;
+        assert many.title().equals("线路 A 2")&&many.choices.isEmpty()&&many.front.isEmpty();
+        many.yaml="second";many.url="https://test.invalid/second";many.choices.put("Select","Other");
+        many.activate(a);
+        assert many.document.equals("content://test/a")&&many.front.equals("Select")&&many.usage==u;
+        assert many.choices.get("Select").equals("Node")&&many.get(b).choices.get("Select").equals("Other");
+        assert many.hasOnly()&&many.residential&&many.host.equals("fixture.invalid");
+        try{many.removeSubscription(a,false);throw new AssertionError();}catch(Profile.Problem expected){}
+        many.removeSubscription(b,true);
+        assert many.saved.isEmpty()&&many.id.equals(a);
+        try{many.removeSubscription(a,true);throw new AssertionError();}catch(Profile.Problem expected){}
+        many.removeSubscription(a,false);
+        assert many.yaml.isEmpty()&&many.id.isEmpty()&&many.hasOnly();
         Profile plain=new Profile();
         plain.yaml="proxies:\n- {name: A, type: http, server: 127.0.0.1, port: 8888}\n";
         plain.indexNodes();p.indexNodes();

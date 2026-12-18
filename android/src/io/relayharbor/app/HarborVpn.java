@@ -126,7 +126,7 @@ public final class HarborVpn extends VpnService implements TunInterface {
             if(!tmp.renameTo(dst))throw new IOException();
         }
         Bridge b=new Bridge();
-        b.nativeInit(home.getAbsolutePath(),"0.1.2",Build.VERSION.SDK_INT);
+        b.nativeInit(home.getAbsolutePath(),"0.2.0",Build.VERSION.SDK_INT);
         core=b;
     }
     private void updateDns(LinkProperties lp){
@@ -167,7 +167,7 @@ public final class HarborVpn extends VpnService implements TunInterface {
         resetChecks();
         Profile.Plan plan=p.plan(deny,updatePackages(p));
         updateDns(networks.getLinkProperties(networks.getActiveNetwork()));
-        File dir=new File(getFilesDir(),"clash/session");
+        File dir=new File(getFilesDir(),p.id.equals("original")?"clash/session":"clash/session-"+p.id);
         dir.mkdirs();
         File cfg=new File(dir,"config.yaml");
         try{
