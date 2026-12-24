@@ -301,6 +301,8 @@ class Watch:
                         if not candidate.proxy_names():
                             continue
                         temp = s._new_host(0)
+                        # A backup must not be tested through the failing TUN itself.
+                        temp.tun_uplink = getattr(host, 'tun_uplink', None)
                         self.temp = temp
                         temp.start()
                         check()

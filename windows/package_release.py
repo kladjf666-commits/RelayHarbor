@@ -6,13 +6,14 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 BUILD = HERE.parent / 'build'
-APP = BUILD / 'RelayHarbor-1.0'
-OUT = BUILD / 'RelayHarbor-1.0-Windows-x64.zip'
+VERSION = '1.1'
+APP = BUILD / f'RelayHarbor-{VERSION}'
+OUT = BUILD / 'releases' / 'windows' / VERSION / f'RelayHarbor-{VERSION}-Windows-x64.zip'
 
 
 def pack():
     manifest = json.loads((APP / 'package.json').read_text(encoding='utf-8-sig'))
-    if manifest['version'] != '1.0' or manifest['edition'] != 'windows-standalone':
+    if manifest['version'] != VERSION or manifest['edition'] != 'windows-standalone':
         raise ValueError('Unexpected version')
     paths = {item['path']: item for item in manifest['files']}
     actual = {p.relative_to(APP).as_posix() for p in APP.rglob('*') if p.is_file()}
@@ -23,6 +24,9 @@ def pack():
     if any(name.endswith(('.bin', '.log', '.key', '.yaml', '.yml', '.path', '.jks', '.pyc'))
            or (name.endswith('.json') and name != 'package.json') for name in actual):
         raise ValueError('Unexpected local data in build')
+    if any(name.startswith('test/') or name.startswith('RelayHarbor.Test') for name in actual):
+        raise ValueError('Unexpected test fixture in distribution')
+    OUT.parent.mkdir(parents=True, exist_ok=True)
     prefix = APP.name + '/'
     temp = OUT.with_suffix('.zip.part')
     with zipfile.ZipFile(temp, 'w', compression=zipfile.ZIP_DEFLATED) as z:
@@ -41,7 +45,9 @@ def pack():
                 raise ValueError('Manifest mismatch: ' + name)
         print(len(paths), 'hashes checked,', len(z.namelist()), 'files')
     temp.replace(OUT)
-    print(hashlib.sha256(OUT.read_bytes()).hexdigest(), OUT.name)
+    digest = hashlib.sha256(OUT.read_bytes()).hexdigest()
+    (OUT.parent / 'SHA256SUMS.txt').write_bytes(f'{digest}  {OUT.name}\n'.encode('ascii'))
+    print(digest, OUT.name)
 
 
 if __name__ == '__main__':

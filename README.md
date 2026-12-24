@@ -4,7 +4,7 @@
 
 | 设备 | 下载 | 安装方式 |
 | --- | --- | --- |
-| Windows x64 | [1.0 正式版](https://github.com/kladjf666-commits/RelayHarbor/releases/download/windows-1.0/RelayHarbor-1.0-Windows-x64.zip) | 解压整个 ZIP，打开 `RelayHarbor.exe` |
+| Windows x64 | [1.1 正式版](https://github.com/kladjf666-commits/RelayHarbor/releases/download/windows-1.1/RelayHarbor-1.1-Windows-x64.zip) | 解压整个 ZIP，打开 `RelayHarbor.exe` |
 | Android 10 及以上 | [0.3.3 手机包](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-0.3.3/RelayHarbor-0.3.3-arm64-v8a.apk) · [x86_64 模拟器包](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-0.3.3/RelayHarbor-0.3.3-x86_64.apk) | 测试版。使用相同签名的旧版可直接覆盖安装 |
 
 macOS 独立版尚未发布。请自备可信的订阅，使用住宅 IP 时还需准备住宅代理地址、端口及认证信息。
@@ -22,7 +22,9 @@ macOS 独立版尚未发布。请自备可信的订阅，使用住宅 IP 时还�
 | --- | --- |
 | 手动代理 | 只代理指定软件。点「复制地址」，把本机地址填入该软件的 HTTP 或 SOCKS5 设置。 |
 | 系统代理 | 让遵循 Windows 系统代理的应用走当前线路。确认后生效，断开时恢复原设置。 |
-| TUN | 接管更多应用流量，连接时需管理员授权。先退出其他 VPN。有依赖进程识别的分流策略时，请改用系统代理。 |
+| TUN | 适合不跟随系统代理的应用。先关闭其他 VPN 和系统代理，选择「TUN」并连接，确认管理员授权。使用应用分流或 Firefox 独立绑定时，请改用系统代理。 |
+
+TUN 可与住宅 IP 一起使用。它保留系统 DNS 设置，部分 DNS 查询可能走原网络。切换网络后若连接自动停止，请重新连接。
 
 切换到手动代理后，未单独配置代理的应用可能直接联网。关闭窗口会收至托盘。要停止代理，请断开连接，或在「设置」点「完全退出」。
 

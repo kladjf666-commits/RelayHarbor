@@ -22,9 +22,9 @@ using Forms=System.Windows.Forms;
 
 [assembly: AssemblyTitle("RelayHarbor")]
 [assembly: AssemblyProduct("RelayHarbor")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyInformationalVersion("1.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyInformationalVersion("1.1")]
 
 namespace RelayHarbor.Standalone {
  public sealed class StSource {
@@ -192,6 +192,7 @@ namespace RelayHarbor.Standalone {
     public AtlasData atlas;
     public Dictionary<string,StProbe> dashboard;
     public string error, notice, status, message, address, coreVersion, betaVersion;
+    public string tunPath;
     public bool connected, supportsNodeLinks, supportsSubscriptionTitles, hasBundledRoots, supportsTun, tunActive;
     public string importedId;
     public int port, hostPort, pid;
@@ -1108,7 +1109,7 @@ namespace RelayHarbor.Standalone {
             :(state.status=="error"?"未连接 · 出错":"未连接");
         Get<TextBlock>("DiagConnection").Text=(expired?"状态待确认":connect)+
             (String.IsNullOrEmpty(lastRead)?"":" · 更新于 "+lastRead);
-        var packageVersion=String.IsNullOrEmpty(state.betaVersion)?"1.0":state.betaVersion;
+        var packageVersion=String.IsNullOrEmpty(state.betaVersion)?"1.1":state.betaVersion;
         Win.Title="RelayHarbor "+packageVersion;
         Get<TextBlock>("DiagCoreVersion").Text="内核："+(state.coreVersion??"未读取");
         Get<TextBlock>("DiagPort").Text=expired?"本机端口：无法确认":state.connected
@@ -1125,7 +1126,7 @@ namespace RelayHarbor.Standalone {
             else if(sp.status=="restored")takeover="系统代理已恢复原值";
             else if(sp.status=="failed")takeover="系统代理接管失败（原值已恢复）";
         }
-        if(state.tunActive)takeover="TUN 虚拟网卡";
+        if(state.tunActive)takeover="TUN · "+(state.tunPath??"虚拟网卡");
         Get<TextBlock>("DiagTakeover").Text="接管方式："+(expired?"无法确认":ProxyWarning()!=""?ProxyWarning():takeover);
         Get<TextBlock>("DiagMode").Text=RedactForDiagnostics("普通模式："+(String.IsNullOrEmpty(state.modeLabel)?(state.mode??"规则"):state.modeLabel)+
             (String.IsNullOrEmpty(state.front)?"":" · "+state.front));

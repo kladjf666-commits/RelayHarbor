@@ -40,7 +40,7 @@ class TestStandalone {
             delays = new StDelay[] {
                 new StDelay{node="A", state="ok", text="12 ms", ms=12},
                 new StDelay{node="B", state="ok", text="25 ms", ms=25},
-                new StDelay{node="C", state="timeout", text="无响应", ms=0}
+                new StDelay{node="C", state="timeout", text="超时", ms=0}
             };
             delayRun = new StDelayRun { id=1, total=3, done=3, active=false, cancelled=false };
         }
@@ -436,7 +436,7 @@ class TestStandalone {
     [STAThread]
     static void Main(string[] args) {
         root = args[0];
-        bin = args.Length > 1 ? args[1] : Path.Combine(root, "RelayHarbor-1.0");
+        bin = args.Length > 1 ? args[1] : Path.Combine(root, "RelayHarbor-1.1");
         string exe = Path.Combine(bin, "RelayHarbor.exe");
         try {
             var packaged = System.Reflection.Assembly.Load(File.ReadAllBytes(exe));
@@ -553,7 +553,7 @@ class TestStandalone {
             Drain(ui);
             Check(ui.State.error.Contains("只读"), "auto group backend error: " + ui.State.error);
 
-            // Delay test through the UI: A/B ok, C timeout "无响应", start is non-blocking.
+            // Delay test through the UI: A/B ok, C refused by a closed port (Mihomo 503), start is non-blocking.
             SelectGroup(ui, "手动组");
             ui.Get<TextBox>("DelayUrl").Text = "http://127.0.0.1:" + target.Port + "/delay";
             var watch = Stopwatch.StartNew();
@@ -571,7 +571,9 @@ class TestStandalone {
             foreach (var d in ui.State.delays) delayMap[d.node] = d;
             Check(delayMap.ContainsKey("A") && delayMap["A"].state == "ok", "delay A");
             Check(delayMap.ContainsKey("B") && delayMap["B"].state == "ok", "delay B");
-            Check(delayMap.ContainsKey("C") && delayMap["C"].text == "无响应", "delay C timeout text");
+            Check(delayMap.ContainsKey("C"), "delay C present");
+            Console.WriteLine("C closed port: {0} / {1}", delayMap["C"].state, delayMap["C"].text);
+            Check(delayMap["C"].state == "error" && delayMap["C"].text == "内核返回 503", "delay C refused connection");
             long delayDoneMs = watch.ElapsedMilliseconds;
 
             // Cancel a hanging delay via the UI; UI must remain responsive.

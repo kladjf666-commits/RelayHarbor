@@ -87,7 +87,7 @@ class TestT12 {
             foreach(var btn in CardButtons(VisualTreeHelper.GetChild(root,i)))yield return btn;
     }
     static void Preview(){
-        var s=new StState{betaVersion="1.0",coreVersion="v1.19.35",status="idle",mode="rule",modeLabel="规则",
+        var s=new StState{betaVersion="1.1",coreVersion="v1.19.35",status="idle",mode="rule",modeLabel="规则",
             systemProxy=new StSysProxy{status="idle",adapterAvailable=true},
             residential=new StResidential{mode="rule",status="idle",apps=new StResApp[0]}};
         Dictionary<string,object> last=null;
@@ -109,12 +109,12 @@ class TestT12 {
         Check(!ui.Get<Button>("StartupRestore").IsEnabled&&!ui.Get<Button>("RecoveryContinue").IsEnabled,"no stale recovery action");
         foreach(var old in new[]{"CheckTun","MigratePreview","RecoveryInfo","SettingsScope","BetaBadge","LinkHint"})
             Check(ui.Win.FindName(old)==null,"removed "+old);
-        Check(ui.Win.Title=="RelayHarbor 1.0","single version");
+        Check(ui.Win.Title=="RelayHarbor 1.1","single version");
         s.supportsNodeLinks=true;ui.ApplyState(s);
-        Check(ui.Win.Title=="RelayHarbor 1.0","node links keep title");
+        Check(ui.Win.Title=="RelayHarbor 1.1","node links keep title");
         s.supportsSubscriptionTitles=true;ui.ApplyState(s);
         s.hasBundledRoots=true;ui.ApplyState(s);
-        Check(ui.Win.Title=="RelayHarbor 1.0","backend features keep title");
+        Check(ui.Win.Title=="RelayHarbor 1.1","backend features keep title");
         foreach(var name in new[]{"ResMessage","ResFirefoxInfo","DiagError","HttpResult","WsResult"})
             Check(ui.Get<TextBlock>(name).Visibility==Visibility.Collapsed,"hide idle "+name);
         Check(!ui.Get<Button>("ProbeIP").IsEnabled&&!ui.Get<Button>("ProbeAll").IsEnabled,"offline probes blocked");

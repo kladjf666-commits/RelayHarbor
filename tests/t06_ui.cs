@@ -95,7 +95,7 @@ class TestT06 {
     [STAThread]
     static void Main(string[] args) {
         root = args[0];
-        bin = args.Length > 1 ? args[1] : Path.Combine(root, "RelayHarbor-1.0");
+        bin = args.Length > 1 ? args[1] : Path.Combine(root, "RelayHarbor-1.1");
         try {
             var packaged = System.Reflection.Assembly.Load(File.ReadAllBytes(Path.Combine(bin,"RelayHarbor.exe")));
             AppDomain.CurrentDomain.AssemblyResolve += delegate(object sender, ResolveEventArgs e) {
@@ -137,8 +137,9 @@ class TestT06 {
 
         ui.ApplyState(global);
         Check(ui.Get<RadioButton>("ModeGlobal").IsChecked == true, "global mode checked");
-        Check(ui.Get<TextBlock>("ModeInfo").Text.Contains("前置 A"), "global front shown");
-        Check(ui.Get<TextBlock>("ModeInfo").Text.Contains("rule"), "core mode note");
+        Check(ui.Get<TextBlock>("ModeInfo").Text.Contains("节点 A"), "global front shown");
+        Check(ui.Get<TextBlock>("ModeInfo").Text.Contains("私网直连") &&
+              ui.Get<TextBlock>("ModeInfo").Text.Contains("其他流量拒绝"), "global TCP policy note");
         Draw(ui, "beta-t06-global", 960, 840);
 
         ui.Get<RadioButton>("ModeDirect").RaiseEvent(

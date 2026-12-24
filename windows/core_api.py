@@ -14,6 +14,39 @@ import core_host
 _CONTROL_PATH = re.compile(r'/[^\x00-\x20]{1,4095}')
 
 
+def _loopback_alias():
+    # Mihomo on Windows expects the display alias, not Python's "loopback_0".
+    import ctypes
+    api = ctypes.WinDLL('iphlpapi')
+    index = ctypes.c_uint32()
+    luid = ctypes.c_uint64()
+    alias = ctypes.create_unicode_buffer(257)
+    addr = int.from_bytes(socket.inet_aton('127.0.0.1'), 'little')
+    if (api.GetBestInterface(addr, ctypes.byref(index))
+            or api.ConvertInterfaceIndexToLuid(index, ctypes.byref(luid))
+            or luid.value >> 48 != 24  # IF_TYPE_SOFTWARE_LOOPBACK
+            or api.ConvertInterfaceLuidToAlias(ctypes.byref(luid), alias, ctypes.c_size_t(len(alias)))
+            or not alias.value):
+        raise ControllerProtocolError('无法核验本机回环网卡，已停止 TUN 转交。')
+    return alias.value
+
+
+def _bind_tun(payload, interface):
+    # Keep Internet dials off TUN, but never pin the local Xray hop to the NIC.
+    bound = dict(payload, **{'interface-name': interface, 'ipv6': True})
+    proxies = payload.get('proxies')
+    if isinstance(proxies, list):
+        alias = None
+        for i, node in enumerate(proxies):
+            if not isinstance(node, dict) or node.get('server') not in ('127.0.0.1', '::1', 'localhost'):
+                continue
+            if alias is None:
+                alias = _loopback_alias()
+                bound['proxies'] = list(proxies)
+            bound['proxies'][i] = dict(node, **{'interface-name': alias})
+    return bound
+
+
 class ControllerError(RuntimeError):
     code = 'controller'
 
@@ -355,11 +388,13 @@ class CoreAPI:
     def load_config(self, payload, *, force=False):
         if not isinstance(payload, (dict, str)) or not payload:
             raise ValueError('config payload must be a non-empty dict or string')
+        interface = getattr(self.host, 'tun_uplink', None)
+        if interface and not isinstance(payload, dict):
+            raise ValueError('TUN requires a structured configuration')
         if isinstance(payload, dict):
             # Bind all reloads, including rollback, to the pre-TUN network.
-            interface = getattr(self.host, 'tun_uplink', None)
             if isinstance(interface, str) and interface:
-                payload = dict(payload, **{'interface-name': interface, 'ipv6': True})
+                payload = _bind_tun(payload, interface)
                 if payload.get('rules') != ['MATCH,REJECT']:
                     payload['sniffer'] = {
                         'enable': True, 'parse-pure-ip': True,
@@ -370,7 +405,12 @@ class CoreAPI:
         path = '/configs?force=' + ('true' if force else 'false')
         with self._lock:
             try:
-                return self._send('PUT', path, {'payload': payload})
+                result = self._send('PUT', path, {'payload': payload})
+                if interface:
+                    applied = self.configs()
+                    if applied.get('interface-name') != interface or applied.get('ipv6') is not True:
+                        raise ControllerProtocolError('TUN 出口网卡回读不一致。')
+                return result
             except ControllerTimeout as exc:
                 if not exc.info.get('write_attempted'):
                     raise

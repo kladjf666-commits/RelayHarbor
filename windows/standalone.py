@@ -46,7 +46,7 @@ import xray_home
 import migration
 import recovery
 
-DEFAULT_VERSION = '1.0'
+DEFAULT_VERSION = '1.1'
 
 
 def _package_version():
@@ -1370,6 +1370,8 @@ class StandaloneSession:
                 'hasBundledRoots': bool(https_trust.BUNDLED_ROOTS),
                 'supportsTun': tun_bridge.available(),
                 'tunActive': bool(self._tun and self._tun.running and self.connected),
+                'tunPath': ('IPv4 + IPv6' if self._tun.dual is True else 'IPv4')
+                           if self._tun and self._tun.running and self.connected else '',
                 'source': source,
                 'groups': groups,
                 'atlas': self._atlas_state(groups),
@@ -1446,7 +1448,7 @@ class StandaloneSession:
             return
         if alive:
             return
-        self._stop_tun_locked()
+        tun_failure = self._stop_tun_locked()
         if self._proxy_pending is not None:
             self._proxy_pending = None
             self._proxy_status = 'failed'
@@ -1483,8 +1485,11 @@ class StandaloneSession:
                 message += ' 系统代理已恢复或按外部值保留。'
             else:
                 message += ' 系统代理恢复未确认，请使用「修复系统代理」。'
-        if not (self._proxy_repair_required or self._proxy_needs_restore
-                or self._proxy_record_error):
+        if tun_failure:
+            message += tun_failure
+            self._journal_write('restore_pending', 'core_exit', error=message)
+        elif not (self._proxy_repair_required or self._proxy_needs_restore
+                  or self._proxy_record_error):
             self._journal_clear()
         self.error = message
 
@@ -2076,8 +2081,9 @@ class StandaloneSession:
         except Exception:
             self._rule_digest = ''
 
-    def _fail_closed(self, message):
-        message += self._stop_tun_locked()
+    def _fail_closed(self, message, *, tun_failure=''):
+        tun_failure = tun_failure or self._stop_tun_locked()
+        message += tun_failure
         self._proxy_pending = None
         self._cancel_delays_locked()
         proxy_note = ''
@@ -2089,7 +2095,7 @@ class StandaloneSession:
             else:
                 proxy_resolved = False
                 proxy_note = ' 系统代理恢复未确认，请使用「修复系统代理」。'
-        if proxy_resolved and not (self._proxy_repair_required or self._proxy_needs_restore
+        if not tun_failure and proxy_resolved and not (self._proxy_repair_required or self._proxy_needs_restore
                                    or self._proxy_record_error):
             self._journal_clear()
         else:
@@ -2680,13 +2686,31 @@ class StandaloneSession:
             host.timeline = self._diag.log
         return host
 
+    def _start_tun_locked(self, bridge):
+        self._tun = bridge
+        started = time.monotonic()
+        self._diag.log.emit('tun.start', interface=bridge.index if isinstance(bridge.index, int) else None,
+                            ipv6=bridge.dual is True, pid=self.host.pid)
+        try:
+            bridge.start(self.host)
+        except Exception as exc:
+            self._diag.log.emit('tun.failure', error=self._describe_error(exc), ms=diagnostics.elapsed(started))
+            raise
+        self._diag.log.emit('tun.ready', ms=diagnostics.elapsed(started), pid=self.host.pid)
+
     def _stop_tun_locked(self):
         bridge, self._tun = self._tun, None
         if bridge is not None:
+            started = time.monotonic()
             try:
-                bridge.stop()
-            except Exception:
-                return 'TUN 清理未确认，请检查网卡和路由。'
+                interruption = bridge.stop()
+                if isinstance(interruption, str) and interruption:
+                    self._diag.log.emit('tun.interrupted', error=interruption, ms=diagnostics.elapsed(started))
+            except Exception as exc:
+                failure = str(exc) if isinstance(exc, tun_bridge.TunError) else 'TUN 清理未确认，请检查网卡和路由。'
+                self._diag.log.emit('tun.stop_failed', error=failure, ms=diagnostics.elapsed(started))
+                return failure
+            self._diag.log.emit('tun.stop', ms=diagnostics.elapsed(started))
         return ''
 
     def _prepare_tun(self, original=None):
@@ -2711,7 +2735,7 @@ class StandaloneSession:
     def _leave_tun_locked(self):
         failure = self._stop_tun_locked()
         if failure or not self._bind_uplink_locked(None):
-            self._fail_closed(failure or '无法恢复默认网络出口，已停止代理。')
+            self._fail_closed('' if failure else '无法恢复默认网络出口，已停止代理。', tun_failure=failure)
             return False
         self.notice = '已切换为手动代理。'
         return True
@@ -2765,8 +2789,7 @@ class StandaloneSession:
                     raise Problem('系统代理已被外部修改，未启用 TUN。')
                 if not self._bind_uplink_locked(bridge.interface):
                     raise Problem(self.error or '绑定网络出口失败。')
-                self._tun = bridge
-                bridge.start(self.host)
+                self._start_tun_locked(bridge)
                 self.notice = '已切换到 TUN。'
             except Exception as exc:
                 message = self._describe_error(exc)
@@ -2789,7 +2812,7 @@ class StandaloneSession:
                 return self.state()
             if takeover == 'tun' and (self.connected or not tun_bridge.available()):
                 self.error = ('请先断开当前连接再启用 TUN。' if self.connected
-                              else '此版本缺少 TUN 组件，请使用完整的 Windows 1.0 安装包。')
+                              else '此版本缺少 TUN 组件，请使用完整的 Windows 1.1 安装包。')
                 return self.state()
             if takeover not in ('local', 'system', 'tun'):
                 self.error = '接管方式无效。'
@@ -2935,8 +2958,7 @@ class StandaloneSession:
                     return self.state()
                 self._proxy_pending = None
                 if bridge is not None:
-                    self._tun = bridge
-                    bridge.start(host)
+                    self._start_tun_locked(bridge)
                     self.notice = 'TUN 已连接，系统代理设置保持不变。'
                 elif takeover == 'system':
                     if not self._request_system_proxy_locked(False):
@@ -2966,12 +2988,16 @@ class StandaloneSession:
                 self._revoke_firefox_locked()
                 self._firefox_ctx = None
                 self._firefox_cleanup_error = ''
-                if not (self._proxy_applied or self._proxy_needs_restore
-                        or self._proxy_repair_required or self._proxy_record_error):
+                if cleanup:
+                    self._journal_write('restore_pending', 'connect', error=cleanup)
+                elif not (self._proxy_applied or self._proxy_needs_restore
+                          or self._proxy_repair_required or self._proxy_record_error):
                     self._journal_clear()
                 self.status = 'error'
                 self.notice = ''
-                self.error = self._describe_error(exc) + cleanup
+                self.error = self._describe_error(exc)
+                if cleanup and cleanup != self.error:
+                    self.error += cleanup
                 if session is not None:
                     try:
                         self._finish_refresh(False)
@@ -3032,7 +3058,7 @@ class StandaloneSession:
                 try:
                     host.stop()
                 except Exception as exc:
-                    failure = '断开时内核清理失败：' + self._describe_error(exc)
+                    failure += '断开时内核清理失败：' + self._describe_error(exc)
             if failure:
                 self.status = 'error'
                 self.error = failure

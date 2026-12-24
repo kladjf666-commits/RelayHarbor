@@ -1,4 +1,4 @@
-param([switch]$Test, [ValidatePattern('^[A-Za-z0-9_-]+$')][string]$Variant, [string]$TestDirectory, [ValidateSet('1.0')][string]$Release = '1.0', [switch]$PackageOnly)
+param([switch]$Test, [ValidatePattern('^[A-Za-z0-9_-]+$')][string]$Variant, [string]$TestDirectory, [ValidateSet('1.1')][string]$Release = '1.1', [switch]$PackageOnly)
 $ErrorActionPreference = 'Stop'
 if ($PackageOnly -and $Test) { throw 'PackageOnly cannot be combined with -Test.' }
 $root = (Get-Item -LiteralPath "$PSScriptRoot\..").FullName

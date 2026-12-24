@@ -20,7 +20,7 @@ namespace RelayHarbor.Standalone {
     }
     void ShowTunStatus(){
         bool active=state!=null&&state.tunActive;
-        string text=active?"TUN 已连接，断开时关闭虚拟网卡。":
+        string text=active?"TUN 已连接 · "+state.tunPath+"。DNS 沿用系统设置，断开后核验路由。":
             state==null||!state.supportsTun?"当前客户端缺少 TUN 组件。":
             "每次连接需要管理员授权，不改系统代理或系统 DNS。不支持按原应用识别流量。 "+networkHint;
         Get<RadioButton>("TakeoverTun").ToolTip=text;

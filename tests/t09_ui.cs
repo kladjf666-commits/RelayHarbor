@@ -374,7 +374,7 @@ class TestT09 {
     [STAThread]
     static void Main(string[] args) {
         root=args[0];
-        bin=args.Length>1?args[1]:Path.Combine(root,"RelayHarbor-1.0");
+        bin=args.Length>1?args[1]:Path.Combine(root,"RelayHarbor-1.1");
         fixtureRoot=Path.Combine(root,"T09UiFixtures");
         try {
             Directory.CreateDirectory(fixtureRoot);
