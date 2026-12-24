@@ -1,0 +1,7 @@
+*.sh text eol=lf
+*.ps1 text eol=crlf
+*.png binary
+*.ico binary
+*.icns binary
+windows/cacert.pem -text
+windows/rh_pyyaml/** -whitespace

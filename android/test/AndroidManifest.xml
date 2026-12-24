@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.relayharbor.check">
+ <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
+ <application android:label="Harbor checks"/>
+ <instrumentation android:name="io.relayharbor.app.DeviceTest" android:targetPackage="io.relayharbor.app"/>
+</manifest>

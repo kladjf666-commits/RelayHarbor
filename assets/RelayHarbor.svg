@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="1024" height="1024">
+  <title>RelayHarbor</title>
+  <defs>
+    <linearGradient id="sea" x1=".18" y1="0" x2=".72" y2="1">
+      <stop stop-color="#14baf5"/>
+      <stop offset=".46" stop-color="#0874ec"/>
+      <stop offset="1" stop-color="#1833b7"/>
+    </linearGradient>
+    <linearGradient id="foam" x1="0" y1=".4" x2="1" y2=".6">
+      <stop stop-color="#48e5ff"/>
+      <stop offset="1" stop-color="#61ffcf"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="#fff" stop-opacity=".45"/>
+      <stop offset=".5" stop-color="#fff" stop-opacity=".06"/>
+      <stop offset="1" stop-color="#0e238b" stop-opacity=".4"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="244" height="244" rx="57" fill="url(#sea)"/>
+  <rect x="7.5" y="7.5" width="241" height="241" rx="55.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+  <path fill="#fff" d="M45 104 114 49 Q128 38 142 49 L211 104 A12 12 0 0 1 196 123 L192 120 V137 C177 151 166 151 151 148 L133 120 A22 22 0 1 0 117 130 L123 141 C104 135 86 134 64 155 V120 L60 123 A12 12 0 0 1 45 104Z"/>
+  <path fill="url(#foam)" d="M64 177 C115 139 143 205 192 157 V171 Q192 205 158 205 H98 Q67 205 64 177Z"/>
+</svg>

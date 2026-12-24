@@ -1,0 +1,380 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="RelayHarbor  ·  住宅 IP 助手" Width="832" Height="800" MinWidth="416" MinHeight="480"
+ FontFamily="Microsoft YaHei UI" Foreground="#142540" FontSize="14" Background="#F3F6FC"
+ WindowStartupLocation="CenterScreen" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+ <Window.Resources>
+  <SolidColorBrush x:Key="Brand" Color="#235FE0"/>
+  <SolidColorBrush x:Key="Ink" Color="#142540"/>
+  <SolidColorBrush x:Key="Muted" Color="#586D89"/>
+  <SolidColorBrush x:Key="Line" Color="#DFE6F2"/>
+  <SolidColorBrush x:Key="Danger" Color="#AE3C2D"/>
+  <Style TargetType="ScrollBar">
+   <Setter Property="Width" Value="12"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+    <Track x:Name="PART_Track" Orientation="Vertical" IsDirectionReversed="True" IsEnabled="{TemplateBinding IsEnabled}">
+     <Track.DecreaseRepeatButton><RepeatButton Command="ScrollBar.PageUpCommand" Focusable="False" Opacity="0"/></Track.DecreaseRepeatButton>
+     <Track.Thumb>
+      <Thumb MinHeight="32" Cursor="Hand">
+       <Thumb.Template><ControlTemplate TargetType="Thumb">
+        <Border Background="Transparent">
+         <Border x:Name="grip" Background="#B4C5DB" Margin="4,0,0,0" CornerRadius="4"/>
+        </Border>
+        <ControlTemplate.Triggers>
+         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="grip" Property="Background" Value="#7793B9"/></Trigger>
+         <Trigger Property="IsDragging" Value="True"><Setter TargetName="grip" Property="Background" Value="{StaticResource Brand}"/></Trigger>
+        </ControlTemplate.Triggers>
+       </ControlTemplate></Thumb.Template>
+      </Thumb>
+     </Track.Thumb>
+     <Track.IncreaseRepeatButton><RepeatButton Command="ScrollBar.PageDownCommand" Focusable="False" Opacity="0"/></Track.IncreaseRepeatButton>
+    </Track>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="Button">
+   <Setter Property="Background" Value="#EAF1FF"/>
+   <Setter Property="Foreground" Value="{StaticResource Brand}"/>
+   <Setter Property="Padding" Value="16,0"/>
+   <Setter Property="Height" Value="40"/>
+   <Setter Property="VerticalAlignment" Value="Center"/>
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Grid>
+     <Border x:Name="face" Background="{TemplateBinding Background}" CornerRadius="8"/>
+     <ContentPresenter Margin="{TemplateBinding Padding}" VerticalAlignment="Center" HorizontalAlignment="Center" RecognizesAccessKey="True"/>
+     <Border x:Name="tint" CornerRadius="8" Background="#003673F2" IsHitTestVisible="False"/>
+     <Border x:Name="ring" CornerRadius="8" BorderThickness="2" IsHitTestVisible="False"/>
+    </Grid>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="tint" Property="Background" Value="#202777FF"/></Trigger>
+     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="ring" Property="BorderBrush" Value="#70AAFF"/></Trigger>
+     <Trigger Property="IsPressed" Value="True"><Setter TargetName="tint" Property="Background" Value="#4214316C"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="#647590"/><Setter TargetName="face" Property="Background" Value="#EDF1F7"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+   <Setter Property="Background" Value="{StaticResource Brand}"/><Setter Property="Foreground" Value="White"/><Setter Property="FontWeight" Value="DemiBold"/>
+  </Style>
+  <Style x:Key="IconButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+   <Setter Property="Width" Value="36"/><Setter Property="Height" Value="36"/><Setter Property="Padding" Value="0"/>
+   <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/><Setter Property="FontSize" Value="16"/>
+   <Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="#49617F"/>
+  </Style>
+  <Style x:Key="Card" TargetType="Border">
+   <Setter Property="CornerRadius" Value="16"/><Setter Property="Padding" Value="24,16"/>
+   <Setter Property="BorderThickness" Value="1"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+   <Setter Property="Background" Value="White"/>
+  </Style>
+  <Style x:Key="Meta" TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource Muted}"/><Setter Property="FontSize" Value="13"/><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="LineHeight" Value="20"/></Style>
+  <Style x:Key="Title" TargetType="TextBlock"><Setter Property="FontSize" Value="17"/><Setter Property="FontWeight" Value="DemiBold"/><Setter Property="TextWrapping" Value="Wrap"/></Style>
+  <Style x:Key="Symbol" TargetType="TextBlock"><Setter Property="FontFamily" Value="Segoe MDL2 Assets"/><Setter Property="FontSize" Value="16"/><Setter Property="VerticalAlignment" Value="Center"/></Style>
+  <Style x:Key="Input" TargetType="Control">
+   <Setter Property="Height" Value="40"/><Setter Property="Padding" Value="12,0"/>
+   <Setter Property="Background" Value="White"/><Setter Property="Foreground" Value="{StaticResource Ink}"/>
+   <Setter Property="VerticalContentAlignment" Value="Center"/>
+   <Setter Property="BorderBrush" Value="#C8D4E7"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Control">
+    <Grid>
+     <Border x:Name="box" CornerRadius="8" BorderThickness="1" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"/>
+     <ScrollViewer x:Name="PART_ContentHost" Focusable="False" VerticalAlignment="Center" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
+    </Grid>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="box" Property="BorderBrush" Value="#87A7DD"/></Trigger>
+     <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="box" Property="BorderBrush" Value="{StaticResource Brand}"/><Setter TargetName="box" Property="BorderThickness" Value="2"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter TargetName="box" Property="Background" Value="#EFF3F8"/><Setter Property="Foreground" Value="#75859B"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="TextBox" BasedOn="{StaticResource Input}"/>
+  <Style TargetType="PasswordBox" BasedOn="{StaticResource Input}"/>
+  <Style x:Key="Choice" TargetType="RadioButton">
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
+    <Grid>
+     <Border x:Name="card" CornerRadius="12" BorderBrush="{StaticResource Line}" BorderThickness="1" Padding="16" Background="White">
+      <DockPanel VerticalAlignment="Center">
+       <Grid Width="16" Height="16" VerticalAlignment="Top" Margin="0,4,12,0">
+        <Ellipse x:Name="disc" Stroke="#9BAEC8" StrokeThickness="1.5"/>
+        <Ellipse x:Name="mark" Fill="{StaticResource Brand}" Width="8" Height="8" Visibility="Collapsed"/>
+       </Grid>
+       <ContentPresenter/>
+      </DockPanel>
+     </Border>
+     <Border x:Name="focus" CornerRadius="12" BorderThickness="2" IsHitTestVisible="False"/>
+    </Grid>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="card" Property="Background" Value="#F5F8FF"/><Setter TargetName="card" Property="BorderBrush" Value="#88ACEC"/></Trigger>
+     <Trigger Property="IsChecked" Value="True">
+      <Setter TargetName="card" Property="Background" Value="#F1F6FF"/><Setter TargetName="card" Property="BorderBrush" Value="{StaticResource Brand}"/>
+      <Setter TargetName="disc" Property="Stroke" Value="{StaticResource Brand}"/><Setter TargetName="mark" Property="Visibility" Value="Visible"/>
+      <Setter Property="Foreground" Value="{StaticResource Brand}"/>
+     </Trigger>
+     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="focus" Property="BorderBrush" Value="#6DA0FA"/></Trigger>
+     <Trigger Property="IsPressed" Value="True"><Setter TargetName="card" Property="Background" Value="#DBE8FF"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter TargetName="card" Property="Opacity" Value=".55"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="AppRow" TargetType="Border">
+   <Setter Property="CornerRadius" Value="12"/>
+   <Setter Property="Background" Value="Transparent"/>
+   <Setter Property="Margin" Value="-8,8,-8,0"/>
+   <Setter Property="Padding" Value="8"/>
+   <Style.Triggers>
+    <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#F4F8FF"/></Trigger>
+    <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="Background" Value="#EBF2FF"/></Trigger>
+    <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".65"/></Trigger>
+   </Style.Triggers>
+  </Style>
+ </Window.Resources>
+ <Grid x:Name="Root">
+ <DockPanel x:Name="Surface" Margin="24,0">
+  <Grid DockPanel.Dock="Top" Height="80">
+   <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+    <Image x:Name="Logo" Width="36" Height="36" RenderOptions.BitmapScalingMode="HighQuality"/>
+    <TextBlock Text="RelayHarbor" FontFamily="Segoe UI Semibold" FontSize="22" Margin="12,0,0,0" VerticalAlignment="Center"/>
+    <Border x:Name="Separator" Width="1" Height="20" Background="#CCD7EB" Margin="16,0"/>
+    <TextBlock x:Name="Tagline" Text="住宅 IP 助手" Foreground="#526685" VerticalAlignment="Center"/>
+   </StackPanel>
+   <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" VerticalAlignment="Center">
+    <Ellipse x:Name="Dot" Width="8" Height="8" Fill="#95A5BB" Margin="0,0,8,0"/>
+    <TextBlock x:Name="Connection" Style="{StaticResource Meta}" Text="正在检查 Clash" VerticalAlignment="Center"/>
+    <Button x:Name="Refresh" Style="{StaticResource IconButton}" Margin="8,0,0,0" ToolTip="刷新本机路由状态 (F5)" AutomationProperties.Name="刷新" Content="&#xE72C;"/>
+   </StackPanel>
+  </Grid>
+  <DockPanel DockPanel.Dock="Bottom" MinHeight="56">
+   <Button x:Name="Details" DockPanel.Dock="Right" Background="Transparent" Padding="8,0" Foreground="#526685" FontSize="13" Content="运行详情  ›"/>
+   <TextBlock x:Name="Foot" VerticalAlignment="Center" Style="{StaticResource Meta}" Text="默认模式只影响已接入 Clash 的请求"/>
+  </DockPanel>
+  <ScrollViewer x:Name="PageScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+   <StackPanel>
+    <Border CornerRadius="16" Height="224" ClipToBounds="True">
+     <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0.65"><GradientStop Color="#122A61"/><GradientStop Color="#184BA2" Offset=".52"/><GradientStop Color="#529AF4" Offset="1"/></LinearGradientBrush></Border.Background>
+     <Grid>
+      <!-- A hand-drawn harbor, aligned to the right edge at any window width. -->
+      <Canvas x:Name="Coast" HorizontalAlignment="Right" Width="430" Height="224" IsHitTestVisible="False">
+       <Ellipse Width="146" Height="146" Canvas.Left="210" Canvas.Top="29" Fill="#133AE5FF"/>
+       <Ellipse Width="104" Height="104" Canvas.Left="231" Canvas.Top="50" Fill="#1F83ECFF"/>
+       <Path Data="M20 147 L85 133 120 138 167 121 200 125 282 114 351 125 408 102 430 108 430 175 20 175Z" Fill="#50345AA2"/>
+       <Path Data="M87 164 L125 146 155 150 207 136 246 148 345 145 392 127 430 135 430 182 87 182Z" Fill="#80204792"/>
+       <Path Data="M0 162 H430 V204 Q430 224 410 224 H0Z">
+        <Path.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="1,.2"><GradientStop Color="#002053AF"/><GradientStop Offset=".48" Color="#9059B0F3"/><GradientStop Offset="1" Color="#E668CAFC"/></LinearGradientBrush></Path.Fill>
+       </Path>
+       <Path Data="M111 184 H176 M158 175 H230 M301 181 H380 M354 171 H404 M232 201 H304 M244 192 H287 M121 208 H205 M337 213 H390" Stroke="#77B9ECFF" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+       <Path x:Name="Beam" Data="M282 83 L1 3 V130 L282 88Z" Opacity=".65">
+        <Path.Fill><LinearGradientBrush StartPoint="0,.6" EndPoint="1,.6"><GradientStop Color="#00BDE8FF"/><GradientStop Offset=".55" Color="#54BDE8FF"/><GradientStop Offset="1" Color="#AAFFF8BB"/></LinearGradientBrush></Path.Fill>
+       </Path>
+       <Path Data="M192 170 L221 159 242 157 258 144 296 141 307 149 328 150 330 157 357 162 371 170Z" Fill="#15356E"/>
+       <Path Data="M259 151 L271 93 H294 L305 151Z" Fill="#E6F7FF"/>
+       <Path Data="M283 95 H294 L305 151 H286Z" Fill="#9BCFF7"/>
+       <Path Data="M268 109 H297 L300 125 H264Z" Fill="#2565D9"/>
+       <Path Data="M278 151 V139 Q282 132 287 139 V151Z M267 94 H298 V99 H267Z M270 94 V77 H295 V94Z" Fill="#183575"/>
+       <Path Data="M274 90 V79 H291 V90Z" Fill="#FFE8A7"/>
+       <Path Data="M265 77 L282 64 300 77Z" Fill="#EAFBFF"/>
+       <Path Data="M282 64 V54 M263 92 H302" Stroke="#172F68" StrokeThickness="3" StrokeStartLineCap="Round"/>
+       <Ellipse x:Name="Light" Width="21" Height="21" Canvas.Left="272" Canvas.Top="74" Fill="#77FFE490"><Ellipse.Effect><BlurEffect Radius="10"/></Ellipse.Effect></Ellipse>
+       <Path Data="M80 50 Q86 48 90 55 Q94 48 101 49 M120 65 Q125 63 128 69 Q131 63 137 64 M354 46 Q359 45 361 50 Q365 44 370 45" Stroke="#ABFFFFFF" StrokeThickness="1.6"/>
+       <Path Data="M143 157 L159 131 V157Z M163 157 V138 L174 157Z M140 160 H177 L169 166 H148Z" Fill="#E0F3FF"/>
+       <Path Data="M159 131 V160" Stroke="#DBEFFF"/>
+       <Path Data="M95 160 H121 M177 193 H218 M273 181 H288 M268 186 H294 M286 209 H304" Stroke="#9DCEF4FF" StrokeThickness="2"/>
+      </Canvas>
+      <StackPanel Margin="24,24,24,0" HorizontalAlignment="Left">
+       <TextBlock Text="住宅 IP" Foreground="#D7E9FF" FontWeight="DemiBold" FontSize="15"/>
+       <StackPanel Orientation="Horizontal" Margin="0,4,0,4">
+        <TextBlock x:Name="Heading" FontSize="32" FontWeight="Bold" Foreground="White" Text="正在检查"/>
+        <Button x:Name="Power" Padding="0" Margin="16,0,0,0" Background="Transparent" AutomationProperties.Name="住宅 IP 总开关">
+         <Border x:Name="Track" Width="60" Height="32" CornerRadius="16" Background="#7294C7">
+          <Ellipse x:Name="Knob" HorizontalAlignment="Left" Width="24" Height="24" Fill="White" Margin="4,0"><Ellipse.RenderTransform><TranslateTransform/></Ellipse.RenderTransform></Ellipse>
+         </Border>
+        </Button>
+       </StackPanel>
+       <TextBlock x:Name="Hint" Text="读取当前路由状态" Foreground="#E2F0FF" FontSize="13" MaxWidth="336" HorizontalAlignment="Left" TextWrapping="Wrap"/>
+       <Border CornerRadius="12" Padding="4" Background="#660A2051" HorizontalAlignment="Left" Margin="0,24,0,0">
+        <StackPanel Orientation="Horizontal">
+         <Button x:Name="Rule" Width="120" Padding="0" ToolTip="保留原有直连和拦截，代理请求加住宅">
+          <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Symbol}" Text="&#xE8AB;" Margin="0,0,8,0"/><TextBlock Text="规则模式"/></StackPanel>
+         </Button>
+         <Button x:Name="Global" Width="120" Padding="0" ToolTip="经 Clash 的默认公网 TCP 请求统一走住宅">
+          <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Symbol}" Text="&#xE774;" Margin="0,0,8,0"/><TextBlock Text="全局模式"/></StackPanel>
+         </Button>
+        </StackPanel>
+       </Border>
+      </StackPanel>
+     </Grid>
+    </Border>
+    <Border x:Name="Notice" Background="#FFF0DC" CornerRadius="12" Padding="16,8" Margin="0,12,0,0" Visibility="Collapsed">
+      <DockPanel><Button x:Name="Dismiss" Style="{StaticResource IconButton}" DockPanel.Dock="Right" Content="&#xE711;" AutomationProperties.Name="关闭提示" Foreground="#805222"/><TextBlock x:Name="NoticeText" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="13" Foreground="#805222"/></DockPanel>
+    </Border>
+    <Border Style="{StaticResource Card}" Margin="0,16,0,0">
+     <DockPanel>
+      <Border x:Name="EndpointIcon" Width="40" Height="40" CornerRadius="12" Background="#E9F1FF"><TextBlock Style="{StaticResource Symbol}" FontSize="20" Foreground="{StaticResource Brand}" Text="&#xE968;" HorizontalAlignment="Center"/></Border>
+      <Button x:Name="Edit" DockPanel.Dock="Right" VerticalAlignment="Center" Content="配置代理"/>
+      <StackPanel x:Name="EndpointGroup" Margin="12,0,12,0" VerticalAlignment="Center">
+       <TextBlock x:Name="Endpoint" Typography.NumeralAlignment="Tabular" Style="{StaticResource Title}" Text="住宅代理" TextWrapping="Wrap"/>
+       <TextBlock x:Name="EndpointHint" Style="{StaticResource Meta}" Margin="0,4,0,0" Text="添加代理服务器和认证信息"/>
+      </StackPanel>
+     </DockPanel>
+    </Border>
+    <Border x:Name="AppsCard" Style="{StaticResource Card}" Margin="0,16,0,0" MinHeight="232">
+     <StackPanel>
+      <DockPanel>
+       <Button DockPanel.Dock="Right" x:Name="Add" Margin="12,0,0,0" Style="{StaticResource Primary}" VerticalAlignment="Center" Content="＋  添加应用"/>
+       <StackPanel>
+        <TextBlock Style="{StaticResource Title}" Text="应用独立设置"/>
+        <TextBlock Style="{StaticResource Meta}" Margin="0,4,0,0" Text="未列出的应用自动跟随顶部设置"/>
+       </StackPanel>
+      </DockPanel>
+      <Border Height="1" Background="#E7EDF6" Margin="0,16,0,0"/>
+      <StackPanel x:Name="Rows"/>
+      <StackPanel x:Name="Empty" Margin="0,24,0,0" HorizontalAlignment="Center">
+       <Viewbox Height="48"><Canvas Width="92" Height="54">
+        <Ellipse Canvas.Left="1" Canvas.Top="43" Width="89" Height="10" Fill="#E3ECFB"/>
+        <Border Canvas.Left="18" Canvas.Top="4" Width="55" Height="41" CornerRadius="8" Background="#C9DEFF" RenderTransformOrigin="0.5,0.5"><Border.RenderTransform><RotateTransform Angle="-10"/></Border.RenderTransform></Border>
+        <Border Canvas.Left="24" Canvas.Top="8" Width="55" Height="41" CornerRadius="7" Background="#F0F6FF" BorderBrush="#81A9EE" BorderThickness="1.6"/>
+        <Path Data="M25 19 H78 M32 14 H33 M38 14 H39" Stroke="#81A9EE" StrokeThickness="2" StrokeStartLineCap="Round"/>
+        <Path Data="M35 27 H44 V36 H35Z M50 28 H67 M50 34 H61" Stroke="#5686E7" StrokeThickness="3" StrokeStartLineCap="Round"/>
+       </Canvas></Viewbox>
+       <TextBlock Text="暂无独立设置" Foreground="#435B7D" FontWeight="DemiBold" HorizontalAlignment="Center" Margin="0,8,0,4"/>
+       <TextBlock Style="{StaticResource Meta}" Text="添加应用，为它单独指定联网方式" HorizontalAlignment="Center"/>
+      </StackPanel>
+     </StackPanel>
+    </Border>
+   </StackPanel>
+  </ScrollViewer>
+ </DockPanel>
+ <Border x:Name="Shade" Background="#78102142" Visibility="Collapsed" Padding="16,0">
+  <Border x:Name="Sheet" Background="White" CornerRadius="16" MaxWidth="512" VerticalAlignment="Center" Padding="24">
+   <DockPanel KeyboardNavigation.TabNavigation="Cycle">
+    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,16">
+     <Button x:Name="Cancel" KeyboardNavigation.TabIndex="0" Style="{StaticResource IconButton}" Content="&#xE711;" Background="#F1F5FB" DockPanel.Dock="Right" AutomationProperties.Name="取消" ToolTip="关闭 (Esc)"/>
+     <TextBlock x:Name="DialogTitle" FontSize="20" FontWeight="DemiBold" VerticalAlignment="Center" TextWrapping="Wrap"/>
+    </DockPanel>
+    <StackPanel DockPanel.Dock="Bottom" Margin="0,16,0,0">
+     <TextBlock x:Name="Problem" TextWrapping="Wrap" Foreground="{StaticResource Danger}" FontSize="13" Margin="0,0,0,8" Visibility="Collapsed"/>
+     <Button x:Name="Confirm" Style="{StaticResource Primary}" KeyboardNavigation.TabIndex="100"/>
+    </StackPanel>
+    <Grid>
+    <DockPanel x:Name="Catalog" Visibility="Collapsed">
+     <DockPanel DockPanel.Dock="Top">
+      <Button x:Name="Rescan" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Margin="8,0,0,0" ToolTip="重新读取本机应用" Content="&#xE72C;" AutomationProperties.Name="重新读取"/>
+      <Grid>
+       <TextBox x:Name="SearchApps" KeyboardNavigation.TabIndex="1" AutomationProperties.Name="搜索应用"/>
+       <TextBlock x:Name="SearchHint" Style="{StaticResource Meta}" IsHitTestVisible="False" VerticalAlignment="Center" Margin="12,0" Text="搜索应用名称、EXE 或路径"/>
+      </Grid>
+     </DockPanel>
+     <DockPanel DockPanel.Dock="Top" Margin="0,8,0,8">
+      <Button x:Name="BackToPicker" DockPanel.Dock="Right" Content="返回" Background="Transparent" Padding="8,0"/>
+      <TextBlock x:Name="FoundCount" VerticalAlignment="Center" Style="{StaticResource Meta}"/>
+     </DockPanel>
+     <Grid x:Name="ResultsViewport" MaxHeight="352">
+      <ListBox x:Name="InstalledApps" KeyboardNavigation.TabIndex="2" BorderThickness="0" Background="Transparent"
+               HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+               ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.CanContentScroll="False" AutomationProperties.Name="本机应用">
+       <ListBox.ItemContainerStyle>
+        <Style TargetType="ListBoxItem">
+         <Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+         <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+          <Border x:Name="row" Padding="12,8" Margin="0,0,4,4" CornerRadius="8" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
+           <DockPanel>
+            <Grid Width="16" Height="16" VerticalAlignment="Center" Margin="0,0,12,0">
+             <Ellipse x:Name="circle" Stroke="#9BAEC8" StrokeThickness="1.5"/>
+             <Ellipse x:Name="check" Fill="{StaticResource Brand}" Width="8" Height="8" Visibility="Collapsed"/>
+            </Grid>
+            <ContentPresenter/>
+           </DockPanel>
+          </Border>
+          <ControlTemplate.Triggers>
+           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="row" Property="Background" Value="#F5F8FF"/></Trigger>
+           <Trigger Property="IsSelected" Value="True">
+            <Setter TargetName="row" Property="Background" Value="#EFF5FF"/><Setter TargetName="row" Property="BorderBrush" Value="#84A8F1"/>
+            <Setter TargetName="circle" Property="Stroke" Value="{StaticResource Brand}"/><Setter TargetName="check" Property="Visibility" Value="Visible"/>
+           </Trigger>
+           <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="row" Property="BorderBrush" Value="{StaticResource Brand}"/></Trigger>
+          </ControlTemplate.Triggers>
+         </ControlTemplate></Setter.Value></Setter>
+        </Style>
+       </ListBox.ItemContainerStyle>
+       <ListBox.ItemTemplate><DataTemplate>
+        <StackPanel>
+         <TextBlock Text="{Binding Label}" FontWeight="DemiBold" TextWrapping="Wrap"/>
+         <TextBlock Text="{Binding Detail}" Style="{StaticResource Meta}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+        </StackPanel>
+       </DataTemplate></ListBox.ItemTemplate>
+      </ListBox>
+      <TextBlock x:Name="NoApps" Style="{StaticResource Meta}" TextAlignment="Center" Margin="0,16" Visibility="Collapsed"/>
+     </Grid>
+    </DockPanel>
+    <ScrollViewer x:Name="BodyScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+     <StackPanel x:Name="BodyContent">
+      <TextBlock x:Name="Subtitle" Style="{StaticResource Meta}" Margin="0,0,0,16"/>
+      <StackPanel x:Name="Form">
+       <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="8"/><ColumnDefinition/><ColumnDefinition Width="8"/><ColumnDefinition/></Grid.ColumnDefinitions>
+        <Button x:Name="Http" KeyboardNavigation.TabIndex="1" Content="HTTP" Padding="4,0"/>
+        <Button x:Name="Tls" KeyboardNavigation.TabIndex="2" Grid.Column="2" Content="HTTPS" Padding="4,0"/>
+        <Button x:Name="Socks" KeyboardNavigation.TabIndex="3" Grid.Column="4" Content="SOCKS5" Padding="4,0"/>
+       </Grid>
+       <Grid Margin="0,16,0,0">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="96"/></Grid.ColumnDefinitions>
+        <StackPanel>
+         <TextBlock Text="服务器" Margin="0,0,0,8"/>
+         <TextBox x:Name="Server" KeyboardNavigation.TabIndex="4" MaxLength="253" AutomationProperties.Name="服务器" Typography.NumeralAlignment="Tabular"/>
+        </StackPanel>
+        <StackPanel Grid.Column="2">
+         <TextBlock Text="端口" Margin="0,0,0,8"/>
+         <TextBox x:Name="Port" KeyboardNavigation.TabIndex="5" MaxLength="5" AutomationProperties.Name="端口" FontFamily="Consolas" FontSize="15"/>
+        </StackPanel>
+       </Grid>
+       <TextBlock Text="用户名（可选）" Margin="0,16,0,8"/><TextBox x:Name="User" KeyboardNavigation.TabIndex="6" MaxLength="512" AutomationProperties.Name="用户名"/>
+       <TextBlock Text="密码" Margin="0,16,0,8"/>
+       <PasswordBox x:Name="Secret" KeyboardNavigation.TabIndex="7" MaxLength="1024" AutomationProperties.Name="密码"/>
+       <TextBlock x:Name="SecretHint" Style="{StaticResource Meta}" Margin="0,8,0,0"/>
+      </StackPanel>
+      <StackPanel x:Name="Picker">
+       <Grid x:Name="AppSource" Margin="0,0,0,12">
+        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
+        <Button x:Name="Discover" KeyboardNavigation.TabIndex="7" Content="读取应用" Padding="8,0"/>
+        <Button Grid.Column="2" x:Name="Browse" KeyboardNavigation.TabIndex="8" Content="手动选择 EXE" Padding="8,0" Background="#EFF3F8" Foreground="#445B7A"/>
+       </Grid>
+       <TextBlock x:Name="AppPath" Text="未选择应用" VerticalAlignment="Center" TextWrapping="Wrap"/>
+       <Grid Grid.IsSharedSizeScope="True" Margin="0,16,0,0">
+        <Grid.RowDefinitions>
+         <RowDefinition Height="Auto" SharedSizeGroup="Option"/><RowDefinition Height="12"/>
+         <RowDefinition Height="Auto" SharedSizeGroup="Option"/>
+        </Grid.RowDefinitions>
+        <RadioButton x:Name="Original" Style="{StaticResource Choice}" GroupName="Policy" KeyboardNavigation.TabIndex="9" AutomationProperties.Name="原 Clash 规则">
+         <StackPanel>
+          <TextBlock Text="原 Clash 规则" FontWeight="DemiBold"/>
+          <TextBlock Style="{StaticResource Meta}" Text="按订阅直连、拦截或使用原代理，不加住宅。" Margin="0,4,0,0"/>
+         </StackPanel>
+        </RadioButton>
+        <RadioButton x:Name="OnlyHome" Grid.Row="2" Style="{StaticResource Choice}" GroupName="Policy" KeyboardNavigation.TabIndex="10" AutomationProperties.Name="仅住宅 IP">
+         <StackPanel>
+          <TextBlock Text="仅住宅 IP" FontWeight="DemiBold"/>
+          <TextBlock x:Name="PolicyHelp" Style="{StaticResource Meta}" Margin="0,4,0,0"/>
+         </StackPanel>
+        </RadioButton>
+       </Grid>
+       <StackPanel x:Name="ProfilePanel" Margin="0,16,0,0">
+        <TextBlock Text="Firefox 个人配置" FontWeight="DemiBold" Margin="0,0,0,8"/>
+        <DockPanel>
+         <Button x:Name="Profile" Content="选择配置" DockPanel.Dock="Right" KeyboardNavigation.TabIndex="11"/>
+         <TextBlock x:Name="Folder" VerticalAlignment="Center" Style="{StaticResource Meta}" Margin="0,0,12,0"/>
+        </DockPanel>
+       </StackPanel>
+       <TextBlock x:Name="Scope" Style="{StaticResource Meta}" Margin="0,16,0,0"/>
+      </StackPanel>
+     </StackPanel>
+    </ScrollViewer>
+    </Grid>
+   </DockPanel>
+  </Border>
+ </Border>
+ <Border x:Name="Toast" Background="#182C50" Padding="16,12" CornerRadius="12" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="16,0,16,24" Visibility="Collapsed" IsHitTestVisible="False">
+  <TextBlock x:Name="ToastText" Foreground="White" MaxWidth="512" TextWrapping="Wrap"/>
+ </Border>
+ </Grid>
+</Window>
