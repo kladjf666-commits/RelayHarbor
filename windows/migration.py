@@ -124,6 +124,17 @@ def _scan_legacy_deny(legacy_verge, v2_root=None):
     return result
 
 
+def _diagnostics_only(entry):
+    # The session opens its timeline before preview. Neither migration nor
+    # rollback writes these logs. Keep blocking unknown files and redirects.
+    if (entry.name != 'diagnostics' or entry.is_symlink()
+            or getattr(entry, 'is_junction', lambda: False)() or not entry.is_dir()):
+        return False
+    return all(not item.is_symlink() and item.is_file() and re.fullmatch(
+        r'trace-\d{20}-[0-9a-f]{12}\.jsonl|Report-\d{8}-\d{6}-[0-9a-f]{6}\.zip',
+        item.name) for item in entry.iterdir())
+
+
 def _check_v3_empty(v3_root):
     root = Path(v3_root)
     if not root.exists():
@@ -132,6 +143,8 @@ def _check_v3_empty(v3_root):
         return False, ['v3 数据路径不可用。']
     existing = []
     for entry in sorted(root.iterdir()):
+        if _diagnostics_only(entry):
+            continue
         if entry.name.startswith(STAGING_PREFIX) and entry.is_dir() and not entry.is_symlink():
             # Leftovers from a crash before the marker are ours and can be cleaned.
             continue
@@ -813,7 +826,7 @@ def rollback_migration(v2_root, v3_root, protector, *, confirm=False):
         extra = []
         if v3_root.is_dir():
             for entry in v3_root.iterdir():
-                if entry.name in allowed or entry.name.startswith(STAGING_PREFIX):
+                if entry.name in allowed or entry.name.startswith(STAGING_PREFIX) or _diagnostics_only(entry):
                     continue
                 if entry.is_dir() and not any(entry.iterdir()):
                     continue

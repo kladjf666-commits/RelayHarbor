@@ -46,7 +46,7 @@ import xray_home
 import migration
 import recovery
 
-DEFAULT_VERSION = '1.2.1'
+DEFAULT_VERSION = '1.2.2'
 
 
 def _package_version():
@@ -2325,6 +2325,7 @@ class StandaloneSession:
         if not confirm:
             self._proxy_pending = {'port': self.host.port, 'pid': self.host.pid, 'switching': switching,
                                    'instance_id': self.host.instance_id, 'original': original}
+            self._proxy_external = False
             self._proxy_planned_port = self.host.port
             self._proxy_status = 'confirm'
             self._proxy_applied = False
@@ -2412,14 +2413,9 @@ class StandaloneSession:
         self._proxy_applied = True
         self._proxy_needs_restore = False
         self._proxy_repair_required = False
-        self._proxy_external = False
         self._proxy_takeover = 'system'
-        self._proxy_status = 'applied'
         self._proxy_planned_port = port
-        self._proxy_error = ''
-        self._proxy_message = (
-            '系统代理已接管为 127.0.0.1:{}（原状态：{}），断开时恢复。').format(
-                port, self._proxy_existing)
+        self._proxy_verified_locked()
         self.notice = self._proxy_message
         self._next_proxy_check = time.monotonic() + 2.0
         return True
@@ -2459,6 +2455,9 @@ class StandaloneSession:
         try:
             current = self.proxy_ctl.query()
         except system_proxy.SystemProxyError as exc:
+            if reason == 'retry':
+                self._proxy_unverified_locked(exc)
+                return 'keep_core'
             record['phase'] = 'failed'
             record['last_error'] = str(exc)
             try:
@@ -2473,6 +2472,11 @@ class StandaloneSession:
             self._proxy_needs_restore = True
             self._proxy_applied = False
             return 'keep_core'
+        if reason == 'retry' and system_proxy.matches_planned(planned, current):
+            # The previous read may have failed or the settings may be back.
+            # Keep the original recovery record and do not cycle the proxy.
+            self._proxy_verified_locked()
+            return 'ok'
         if system_proxy.same_exact(current, original):
             cleared = self._finish_proxy_restore_locked(record)
             self._proxy_applied = False
@@ -2634,6 +2638,19 @@ class StandaloneSession:
                 self.status = 'imported' if self.model is not None else 'idle'
             return self.state()
 
+    def _proxy_unverified_locked(self, exc):
+        self._proxy_error = '无法确认系统代理当前状态：' + str(exc)
+        self._proxy_status = 'unverified'
+        self._proxy_message = self._proxy_error
+
+    def _proxy_verified_locked(self):
+        self._proxy_status = 'applied'
+        self._proxy_external = False
+        self._proxy_error = ''
+        self._proxy_message = (
+            '系统代理已接管为 127.0.0.1:{}（原状态：{}），断开时恢复。').format(
+                self._proxy_planned_port, self._proxy_existing)
+
     def _check_proxy_read_locked(self):
         if not self._proxy_applied:
             return
@@ -2646,9 +2663,7 @@ class StandaloneSession:
         try:
             current = self.proxy_ctl.query()
         except system_proxy.SystemProxyError as exc:
-            self._proxy_error = '无法确认系统代理当前状态：' + str(exc)
-            self._proxy_status = 'unverified'
-            self._proxy_message = self._proxy_error
+            self._proxy_unverified_locked(exc)
             return
         self._proxy_error = ''
         if isinstance(original, dict) and system_proxy.same_exact(current, original):
@@ -2659,13 +2674,8 @@ class StandaloneSession:
             self._proxy_external = True
             self._proxy_status = 'external_detected'
             self._proxy_message = '检测到系统代理已被外部修改；断开时将保留外部值。'
-        else:
-            if self._proxy_status in ('external_detected', 'unverified'):
-                self._proxy_status = 'applied'
-                self._proxy_external = False
-                self._proxy_message = (
-                    '系统代理已接管为 127.0.0.1:{}（原状态：{}），断开时恢复。').format(
-                        self._proxy_planned_port, self._proxy_existing)
+        elif self._proxy_status in ('external_detected', 'unverified'):
+            self._proxy_verified_locked()
 
     def _sync_active_snapshot(self):
         entry = self._active_entry()
@@ -2807,7 +2817,15 @@ class StandaloneSession:
                 return self._error_result('请先确认或取消系统代理接管。')
             self.error = self.notice = ''
             current = 'tun' if self._tun else 'system' if self._proxy_applied else 'local'
-            if takeover == current:
+            if takeover == current == 'system' and self._proxy_status in ('external_detected', 'unverified'):
+                # _proxy_applied retains recovery ownership even when WinINET
+                # no longer points to us. Only an explicit click may reacquire it.
+                result = self._restore_system_proxy_locked('retry')
+                if result != 'ok' or self._proxy_repair_required:
+                    return self._error_result(self._proxy_message or '无法重新接管系统代理。')
+                if self._proxy_applied:
+                    return self.state()
+            elif takeover == current:
                 return self.state()
             if takeover == 'system':
                 # Leave TUN running while any conflicting settings await confirmation.
@@ -2866,7 +2884,7 @@ class StandaloneSession:
                 return self.state()
             if takeover == 'tun' and (self.connected or not tun_bridge.available()):
                 self.error = ('请先断开当前连接再启用 TUN。' if self.connected
-                              else '此版本缺少 TUN 组件，请使用完整的 Windows 1.2.1 安装包。')
+                              else '此版本缺少 TUN 组件，请使用完整的 Windows 1.2.2 安装包。')
                 return self.state()
             if takeover not in ('local', 'system', 'tun'):
                 self.error = '接管方式无效。'

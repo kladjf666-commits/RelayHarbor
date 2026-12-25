@@ -87,7 +87,7 @@ class TestT12 {
             foreach(var btn in CardButtons(VisualTreeHelper.GetChild(root,i)))yield return btn;
     }
     static void Preview(){
-        var s=new StState{betaVersion="1.2.1",coreVersion="v1.19.35",status="idle",mode="rule",modeLabel="规则",
+        var s=new StState{betaVersion="1.2.2",coreVersion="v1.19.35",status="idle",mode="rule",modeLabel="规则",
             systemProxy=new StSysProxy{status="idle",adapterAvailable=true},
             residential=new StResidential{mode="rule",status="idle",apps=new StResApp[0]}};
         Dictionary<string,object> last=null;
@@ -109,12 +109,12 @@ class TestT12 {
         Check(!ui.Get<Button>("StartupRestore").IsEnabled&&!ui.Get<Button>("RecoveryContinue").IsEnabled,"no stale recovery action");
         foreach(var old in new[]{"CheckTun","MigratePreview","RecoveryInfo","SettingsScope","BetaBadge","LinkHint"})
             Check(ui.Win.FindName(old)==null,"removed "+old);
-        Check(ui.Win.Title=="RelayHarbor 1.2.1","single version");
+        Check(ui.Win.Title=="RelayHarbor 1.2.2","single version");
         s.supportsNodeLinks=true;ui.ApplyState(s);
-        Check(ui.Win.Title=="RelayHarbor 1.2.1","node links keep title");
+        Check(ui.Win.Title=="RelayHarbor 1.2.2","node links keep title");
         s.supportsSubscriptionTitles=true;ui.ApplyState(s);
         s.hasBundledRoots=true;ui.ApplyState(s);
-        Check(ui.Win.Title=="RelayHarbor 1.2.1","backend features keep title");
+        Check(ui.Win.Title=="RelayHarbor 1.2.2","backend features keep title");
         foreach(var name in new[]{"ResMessage","ResFirefoxInfo","DiagError","HttpResult","WsResult"})
             Check(ui.Get<TextBlock>(name).Visibility==Visibility.Collapsed,"hide idle "+name);
         Check(!ui.Get<Button>("ProbeIP").IsEnabled&&!ui.Get<Button>("ProbeAll").IsEnabled,"offline probes blocked");
@@ -150,7 +150,14 @@ class TestT12 {
         Check(ui.Get<RadioButton>("TakeoverTun").IsEnabled,"TUN available in supported builds");
         Check(ui.Get<TextBox>("PageDelayUrl").Text=="http://cp.cloudflare.com/generate_204"&&
               ui.Get<TextBox>("DelayUrl").Text==ui.Get<TextBox>("PageDelayUrl").Text,"same latency endpoint");
-        Check(ui.Get<RadioButton>("TakeoverLocal").IsChecked==true,"loopback default");
+        Check(ui.Get<RadioButton>("TakeoverSystem").IsChecked==true,"system default");
+        foreach(string kind in new[]{"Local","Tun","System"}){
+            var choice=ui.Get<RadioButton>("Takeover"+kind);
+            choice.IsChecked=true;
+            choice.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            ui.ApplyState(s);
+            Check(choice.IsChecked==true,"preserve offline choice "+kind);
+        }
         Press(ui,"Power");Check(ui.CurrentPage=="subscriptions","route to import when empty");
         DrawScaled(ui,"T12-import",1168,844);
         ui.ShowPage("home");
@@ -170,6 +177,17 @@ class TestT12 {
         s.connected=true;s.status="connected";s.systemProxy.confirmRequired=true;ui.ApplyState(s);
         Check(ui.Get<Button>("ProbeAll").IsEnabled&&ui.Get<TextBlock>("StatusText").Text=="系统代理待确认","probe before system takeover");
         s.systemProxy.confirmRequired=false;s.systemProxy.applied=true;ui.ApplyState(s);
+        s.systemProxy.applied=false;
+        foreach(string status in new[]{"external_detected","unverified"}){
+            s.systemProxy.status=status;ui.ApplyState(s);
+            Check(ui.Get<RadioButton>("TakeoverSystem").IsChecked==true,"preserve system selection "+status);
+            Check(!ui.Get<TextBlock>("StatusText").Text.Contains("已连接"),"no false success "+status);
+            last=null;
+            ui.Get<RadioButton>("TakeoverSystem").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));DrainOnce(ui);
+            Check(last!=null&&(string)last["action"]=="switch_takeover"&&(string)last["takeover"]=="system"
+                &&(bool)last["applyIfIdle"],"allow retry "+status);
+        }
+        s.systemProxy.status="applied";s.systemProxy.applied=true;ui.ApplyState(s);
         Press(ui,"Power");DrainOnce(ui);
         Check((string)last["action"]=="disconnect","power disconnects system proxy");
         ui.ApplyState(s);

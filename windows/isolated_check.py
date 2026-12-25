@@ -31,8 +31,8 @@ def run(work_dir):
     import relay_repair
     assert Path(standalone.__file__).resolve().parent == HERE, 'module path escaped package'
     manifest = json.loads((HERE / 'package.json').read_text(encoding='utf-8-sig'))
-    if manifest.get('version') != '1.2.1':
-        raise RuntimeError('expected 1.2.1')
+    if manifest.get('version') != '1.2.2':
+        raise RuntimeError('expected 1.2.2')
     if not https_trust.BUNDLED_ROOTS:
         raise RuntimeError('bundled public roots missing or corrupt')
     core = HERE / 'mihomo' / 'mihomo-windows-amd64-v1.exe'

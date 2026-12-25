@@ -2,7 +2,7 @@ param([switch]$PublicCheck)
 $ErrorActionPreference='Stop'
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
-    $version="1.2.1"
+    $version="1.2.2"
     $out=(New-Item -ItemType Directory -Force "build/acceptance/windows/$version/updater").FullName
     $csc="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
     & $csc /nologo /utf8output /codepage:65001 /target:exe /platform:x64 /main:UpdateChecks "/out:$out\UpdateChecks.exe" /r:System.IO.Compression.dll,System.Web.Extensions.dll,System.Windows.Forms.dll,Microsoft.CSharp.dll "/resource:$pwd\windows\update-public.xml,update-public.xml" windows\UpdateCore.cs windows\Updater.cs tests\update_checks.cs

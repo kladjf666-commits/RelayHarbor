@@ -296,6 +296,62 @@ class TakeoverRestore(T07Fixture):
         self.assertFalse(s.read()['systemProxy']['applied'])
         self.assertTrue(s.disconnect()['systemProxy']['external'])
 
+    def test_retry_after_external_restore_reuses_core_and_restores_on_disconnect(self):
+        original = initial_states()['none']
+        s, _, adapter = self.connected_system(original)
+        pid = s.host.pid
+        adapter.state = copy.deepcopy(original)
+        adapter.reset_calls()
+        s._next_proxy_check = 0
+        self.assertEqual(s.read()['systemProxy']['status'], 'external_detected')
+        self.assertFalse(adapter.writes())
+        retry = s.switch_takeover('system', apply_if_idle=True)
+        self.assertTrue(retry['systemProxy']['applied'], retry['error'])
+        self.assertEqual(retry['pid'], pid)
+        self.assertEqual(len(adapter.writes()), 1)
+        s.disconnect()
+        self.assertTrue(system_proxy.same_exact(original, adapter.state))
+
+    def test_retry_requires_confirmation_and_restores_new_external_proxy(self):
+        s, _, adapter = self.connected_system(initial_states()['none'])
+        external = initial_states()['pac']
+        adapter.state = copy.deepcopy(external)
+        adapter.reset_calls()
+        s._next_proxy_check = 0
+        self.assertEqual(s.read()['systemProxy']['status'], 'external_detected')
+        retry = s.switch_takeover('system', apply_if_idle=True)
+        self.assertTrue(retry['systemProxy']['confirmRequired'])
+        self.assertFalse(adapter.writes())
+        self.assertTrue(s.proxy_confirm()['systemProxy']['applied'])
+        s.disconnect()
+        self.assertTrue(system_proxy.same_exact(external, adapter.state))
+
+    def test_cancel_retry_preserves_external_manual_proxy(self):
+        s, _, adapter = self.connected_system(initial_states()['none'])
+        external = initial_states()['manual']
+        adapter.state = copy.deepcopy(external)
+        adapter.reset_calls()
+        s._next_proxy_check = 0
+        s.read()
+        self.assertTrue(s.switch_takeover('system', apply_if_idle=True)['systemProxy']['confirmRequired'])
+        self.assertFalse(s.proxy_cancel()['systemProxy']['applied'])
+        s.disconnect()
+        self.assertFalse(adapter.writes())
+        self.assertTrue(system_proxy.same_exact(external, adapter.state))
+
+    def test_retry_after_unverified_read_does_not_cycle_or_lose_original(self):
+        original = initial_states()['manual']
+        s, _, adapter = self.connected_system(original)
+        adapter.reset_calls()
+        adapter.query_script = ['fail', 'fail']
+        s._next_proxy_check = 0
+        self.assertEqual(s.read()['systemProxy']['status'], 'unverified')
+        self.assertEqual(s.switch_takeover('system')['systemProxy']['status'], 'unverified')
+        self.assertTrue(s.switch_takeover('system')['systemProxy']['applied'])
+        self.assertFalse(adapter.writes())
+        s.disconnect()
+        self.assertTrue(system_proxy.same_exact(original, adapter.state))
+
     def test_policy_change_after_takeover_prevents_restore_write(self):
         s, _, adapter = self.connected_system(initial_states()['manual'])
         adapter.state['restricted'] = True

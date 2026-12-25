@@ -244,9 +244,9 @@ namespace RelayHarbor.Standalone {
         foreach(string kind in new[]{"Local","System","Tun"}){
             string mode=kind.ToLowerInvariant();
             Get<RadioButton>("Takeover"+kind).Click+=(s,e)=>{
-                if(state==null||!state.connected||busy||expired)return;
-                string current=state.tunActive?"tun":state.systemProxy!=null&&state.systemProxy.applied?"system":"local";
-                if(mode==current)return;
+                if(busy||expired)return;
+                if(state==null||!state.connected){RememberTakeover(mode);return;}
+                if(mode==ActiveTakeover(state)){RememberTakeover(mode);return;}
                 Execute(TakeoverCommand("switch_takeover",mode));
             };
         }
@@ -333,6 +333,7 @@ namespace RelayHarbor.Standalone {
         Get<TextBlock>("AccessHint").Text=expired?"正在等待后台回读，请稍候。":
             sp!=null&&sp.applied?"系统代理已接管，断开后恢复原设置。":
             sp!=null&&sp.confirmRequired?"系统代理尚未更改，请核对现有设置。":
+            NeedsProxyCheck(sp)?"点击「系统代理」重新核验并尝试接管。":
             state!=null&&state.tunActive?"TUN 正在接管，断开时将关闭虚拟网卡。":
             Get<RadioButton>("TakeoverTun").IsChecked==true?"首次启用需管理员授权，切换时可能短暂重连。":
 
@@ -448,10 +449,11 @@ namespace RelayHarbor.Standalone {
         bool residential=res!=null&&res.enabled;
         var sp=state.systemProxy;
         bool pending=sp!=null&&sp.confirmRequired;
-        string label=state.tunActive?"TUN 虚拟网卡":sp!=null&&sp.applied?"系统代理":pending?"系统代理待确认":"手动代理";
+        string label=state.tunActive?"TUN 虚拟网卡":sp!=null&&sp.applied?"系统代理":pending?"系统代理待确认":
+            NeedsProxyCheck(sp)?ProxyWarning():"手动代理";
         Get<TextBlock>("HeroTitle").Text=expired?"待核验":active?"已连接":"未连接";
         Get<TextBlock>("HeroCaption").Text=active?label:"";
-        if(active&&!String.IsNullOrEmpty(state.modeLabel))Get<TextBlock>("StatusText").Text=pending&&!state.tunActive?label:label+"已连接";
+        if(active&&!String.IsNullOrEmpty(state.modeLabel))Get<TextBlock>("StatusText").Text=(pending||NeedsProxyCheck(sp))&&!state.tunActive?label:label+"已连接";
         string detail=state.source==null?"添加订阅后即可连接":active?(residential?(res.loaded?"住宅策略已加载":"住宅策略未加载"):"Mihomo "+state.coreVersion):"已准备就绪，打开开关即可连接";
         if(!active&&state.source!=null&&Get<RadioButton>("TakeoverLocal").IsChecked==true)
             detail="需在应用内手动填写代理地址";

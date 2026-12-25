@@ -19,7 +19,7 @@ class T11Exit {
         if(imported.status!="imported")return 3;
         var state=StandaloneBridge.Run(new Dictionary<string,object>{{"action","connect"},{"port",0}});
         ui.ApplyState(state);
-        if(!state.connected || state.betaVersion!="1.2.1" || !ui.Win.Title.Contains("1.2.1"))return 4;
+        if(!state.connected || state.betaVersion!="1.2.2" || !ui.Win.Title.Contains("1.2.2"))return 4;
         var backend=(Process)typeof(StandaloneBridge).GetField("child",BindingFlags.NonPublic|BindingFlags.Static).GetValue(null);
         using(var core=Process.GetProcessById(state.pid)) {
             if(!String.Equals(core.MainModule.FileName,Path.Combine(StandaloneBridge.Root,@"mihomo\mihomo-windows-amd64-v1.exe"),StringComparison.OrdinalIgnoreCase))return 5;

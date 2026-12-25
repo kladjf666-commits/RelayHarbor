@@ -24,6 +24,7 @@ namespace RelayHarbor.Standalone {
     public double Width,Height;
     public int Order,Theme;
     public string Snapshot;
+    public string Takeover="system";
     public Dictionary<string,SpeedEntry> Cache=new Dictionary<string,SpeedEntry>();
     public List<string> Stars=new List<string>();
  }
@@ -279,12 +280,12 @@ namespace RelayHarbor.Standalone {
         var problem=Get<TextBlock>("SpeedTrouble");
         string why="";
         if(enabled&&state.connected&&Failed(home)){
-            why=Failed(d)?"前置节点和住宅全程都未通过测速，请先检查节点。":
-                d!=null&&d.state=="ok"?"前置节点可用，住宅全程未通过。可在下方测试具体网站，确认是否仅测速站异常。":
-                "住宅全程未通过测速，请检查前置节点。";
+            why=Failed(d)?"前置节点和住宅测速都未通过，请先检查节点。":
+                d!=null&&d.state=="ok"?"前置节点可用，住宅访问 Cloudflare 失败。请在下方测试具体网站。":
+                "住宅测速未通过，请检查前置节点。";
         }
         problem.Text=why;problem.Visibility=Show(why!="");
-        Get<Border>("HomeBadge").ToolTip=why!=""?why:"经前置节点与住宅代理访问 Cloudflare 204 的总延迟";
+        Get<Border>("HomeBadge").ToolTip=why!=""?why:"经住宅代理访问 Cloudflare 204 的内核测速值。各网站首次连接耗时请看平台连通性。";
         Get<Button>("QuickSpeed").Content=state.delayRun.active?"取消 "+state.delayRun.done+"/"+state.delayRun.total:"测速";
         Get<Button>("DropdownSpeed").Content=state.delayRun.active?"取消":"测速";
         bool copied=DateTime.UtcNow<copyUntil;

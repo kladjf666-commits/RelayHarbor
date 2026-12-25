@@ -1,4 +1,4 @@
-"""T11 migration, crash recovery, repair entry and 1.2.1 package tests."""
+"""T11 migration, crash recovery, repair entry and 1.2.2 package tests."""
 import copy
 from contextlib import contextmanager
 import json
@@ -41,6 +41,12 @@ def hashes(root):
 
 
 class T11MigrationFixture(T10Fixture):
+    def assert_only_session_logs(self):
+        self.assertEqual([p.name for p in self.v3.iterdir()], ['diagnostics'])
+        for path in (self.v3 / 'diagnostics').iterdir():
+            self.assertRegex(path.name, r'^trace-\d{20}-[0-9a-f]{12}\.jsonl$')
+            self.assertTrue(path.is_file())
+
     def setUp(self):
         super().setUp()
         self.base = self.dir / 'migrate-case'
@@ -154,7 +160,7 @@ class MigrationTests(T11MigrationFixture):
         # Explicit confirmation is required.
         state = s.migration_apply(confirm=False)
         self.assertNotEqual(state['error'], '')
-        self.assertFalse(self.v3.exists())
+        self.assert_only_session_logs()
         state = s.migration_preview()
         self.assertTrue(state['migration']['can_apply'])
         state = s.migration_apply(confirm=True)
@@ -224,7 +230,7 @@ class MigrationTests(T11MigrationFixture):
         state = s.migration_apply(confirm=True)
         self.assertNotEqual(state['error'], '')
         self.assertIn('退出', state['error'])
-        self.assertFalse(self.v3.exists())
+        self.assert_only_session_logs()
         self.assertEqual(hashes(self.v2), before)
         self.assertEqual((self.ff_profile / 'user.js').read_bytes(), self.v2_user_js)
         self.locked_profiles.discard(str(self.ff_profile.resolve()).casefold())
@@ -354,13 +360,30 @@ class MigrationTests(T11MigrationFixture):
             result = s.migration_apply(confirm=True)
             self.assertNotEqual(result['error'], '')
             self.assertIn('端口', result['error'])
-            self.assertFalse(self.v3.exists())
+            self.assert_only_session_logs()
             self.assertEqual(hashes(self.v2), before)
         finally:
             holder.close()
         record('T11-A-port-conflict.json', {
             'occupied_firefox_port_blocked': True, 'v2_unchanged': True,
-            'v3_not_created': True})
+            'v3_configuration_not_created': True})
+
+    def test_migration_preserves_logs_but_rejects_unknown_files(self):
+        folder = self.v3 / 'diagnostics'
+        folder.mkdir(parents=True)
+        trace = folder / 'trace-20261225000000000000-abcdef012345.jsonl'
+        trace.write_bytes(b'{}\n')
+        other = folder / 'other.bin'
+        other.write_bytes(b'keep')
+        with self.assertRaises(migration.MigrationError):
+            migration.apply_migration(self.v2, self.v3, cipher, confirm=True,
+                                      path_validator=lambda p: True)
+        self.assertEqual(other.read_bytes(), b'keep')
+        other.unlink()
+        migration.apply_migration(self.v2, self.v3, cipher, confirm=True,
+                                  path_validator=lambda p: True)
+        migration.rollback_migration(self.v2, self.v3, cipher, confirm=True)
+        self.assertEqual(trace.read_bytes(), b'{}\n')
 
     def test_session_unbind_rollback_to_v2_and_rollback_refusal(self):
         before = hashes(self.v2)
@@ -761,7 +784,7 @@ class OrphanAndCliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             data = Path(temp) / 'data'
             data.mkdir()
-            env = dict(os.environ, RH_STANDALONE_DATA=str(data))
+            env = dict(os.environ, RH_STANDALONE_DATA=str(data), PYTHONPATH=str(ROOT / 'shared'))
             script = ROOT / 'windows' / 'relay_repair.py'
             run = subprocess.run([sys.executable, '-B', '-S', '-X', 'utf8',
                                   str(script), '--inspect'], env=env,
@@ -792,14 +815,14 @@ class WindowsT11Tests(unittest.TestCase):
     @unittest.skipUnless(os.name == 'nt' and t05.PACKAGE.is_dir()
                          and (t05.PACKAGE / 'package.json').is_file()
                          and (t05.PACKAGE / 'mihomo' / 'mihomo-windows-amd64-v1.exe').is_file(),
-                         'T11 1.2.1 Windows package required')
+                         'T11 1.2.2 Windows package required')
     def test_windows_packaged_manifest_outside_repo_and_protocol(self):
         import hashlib
         import shutil
         package = t05.PACKAGE.resolve()
         manifest = json.loads((package / 'package.json').read_text(encoding='utf-8-sig'))
         self.assertEqual(manifest['name'], 'RelayHarbor')
-        version = '1.2.1'
+        version = '1.2.2'
         self.assertEqual(manifest['version'], version)
         core = manifest['core']
         self.assertEqual(core['version'], 'v1.19.35')

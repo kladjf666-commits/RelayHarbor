@@ -36,7 +36,7 @@ class UpdateUiChecks {
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     static void Run(Assembly assembly,bool live){
         var app=new Application();
-        var state=new StState{betaVersion="1.2.1",status="idle",mode="rule",modeLabel="规则",
+        var state=new StState{betaVersion="1.2.2",status="idle",mode="rule",modeLabel="规则",
             systemProxy=new StSysProxy{status="idle",adapterAvailable=true},
             residential=new StResidential{mode="rule",status="idle",apps=new StResApp[0]}};
         var ui=new StandaloneUi(cmd=>state,false);
@@ -49,7 +49,7 @@ class UpdateUiChecks {
             Check(ready.WaitOne(250)&&ui.Win.IsEnabled,"packaged WPF health");
         }
         ui.ShowPage("settings");
-        Check(ui.Get<TextBlock>("UpdateVersion").Text=="v1.2.1","current version");
+        Check(ui.Get<TextBlock>("UpdateVersion").Text=="v1.2.2","current version");
         Check(ui.Get<CheckBox>("AutoUpdate").IsChecked==true&&ui.Get<CheckBox>("PreviewUpdate").IsChecked==false,"defaults");
         var auto=ui.Get<CheckBox>("AutoUpdate");
         auto.IsChecked=false;auto.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));

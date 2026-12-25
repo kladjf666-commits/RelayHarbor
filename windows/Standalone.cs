@@ -22,9 +22,9 @@ using Forms=System.Windows.Forms;
 
 [assembly: AssemblyTitle("RelayHarbor")]
 [assembly: AssemblyProduct("RelayHarbor")]
-[assembly: AssemblyVersion("1.2.1.0")]
-[assembly: AssemblyFileVersion("1.2.1.0")]
-[assembly: AssemblyInformationalVersion("1.2.1")]
+[assembly: AssemblyVersion("1.2.2.0")]
+[assembly: AssemblyFileVersion("1.2.2.0")]
+[assembly: AssemblyInformationalVersion("1.2.2")]
 
 namespace RelayHarbor.Standalone {
  public sealed class StSource {
@@ -492,7 +492,6 @@ namespace RelayHarbor.Standalone {
         Get<RadioButton>("ModeDirect").Click+=(s,e)=>{if(!updatingMode)SetMode("direct");};
         Get<Button>("ConfirmProxy").Click+=(s,e)=>Execute(Cmd("proxy_confirm"));
         Get<Button>("CancelProxy").Click+=(s,e)=>{
-            Get<RadioButton>("TakeoverLocal").IsChecked=true;
             Execute(Cmd("proxy_cancel"));
         };
         Get<Button>("RepairProxy").Click+=(s,e)=>Execute(Cmd("repair_system_proxy"));
@@ -738,7 +737,6 @@ namespace RelayHarbor.Standalone {
         if(key==Key.Escape&&!busy){
             if(page!="home"){ShowPage("home");return true;}
             if(state!=null&&state.systemProxy!=null&&state.systemProxy.confirmRequired){
-                Get<RadioButton>("TakeoverLocal").IsChecked=true;
                 Execute(Cmd("proxy_cancel"));
                 return true;
             }
@@ -1110,14 +1108,14 @@ namespace RelayHarbor.Standalone {
             :(state.status=="error"?"未连接 · 出错":"未连接");
         Get<TextBlock>("DiagConnection").Text=(expired?"状态待确认":connect)+
             (String.IsNullOrEmpty(lastRead)?"":" · 更新于 "+lastRead);
-        var packageVersion=String.IsNullOrEmpty(state.betaVersion)?"1.2.1":state.betaVersion;
+        var packageVersion=String.IsNullOrEmpty(state.betaVersion)?"1.2.2":state.betaVersion;
         Win.Title="RelayHarbor "+packageVersion;
         Get<TextBlock>("DiagCoreVersion").Text="内核："+(state.coreVersion??"未读取");
         Get<TextBlock>("DiagPort").Text=expired?"本机端口：无法确认":state.connected
             ?("本机端口：127.0.0.1:"+state.port)
             :"本机端口：未监听";
         var sp=state.systemProxy;
-        string takeover="手动代理";
+        string takeover=state.connected?"手动代理":"未接管";
         if(sp!=null){
             if(sp.applied)takeover="系统代理已接管";
             else if(sp.confirmRequired)takeover="系统代理等待确认";
@@ -1850,6 +1848,11 @@ namespace RelayHarbor.Standalone {
                     &&reply.systemProxy!=null&&reply.systemProxy.status!="unverified")
                     lastRead=DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
                 if(action=="repair_recovery"||action=="repair_system_proxy"||action=="disconnect")networkSummary=null;
+                if(reply!=null&&reply.connected&&String.IsNullOrEmpty(reply.error)&&
+                   (action=="proxy_confirm"||((action=="connect"||action=="switch_takeover")&&cmd.ContainsKey("takeover")))){
+                    string requested=action=="proxy_confirm"?"system":cmd["takeover"] as string;
+                    if(requested==ActiveTakeover(reply))RememberTakeover(requested);
+                }
                 ApplyState(reply);
                 if((action=="switch"||action=="connect")&&reply!=null&&reply.frontChoice!=null)
                     OpenFrontChoice(reply.frontChoice);
@@ -2121,21 +2124,40 @@ namespace RelayHarbor.Standalone {
             Get<TextBlock>("ListenInfo").Text=String.IsNullOrEmpty(state.message)?"未连接。":state.message;
         }
     }
+    static bool NeedsProxyCheck(StSysProxy sp){
+        return sp!=null&&(sp.status=="external_detected"||sp.status=="unverified");
+    }
+    static string ActiveTakeover(StState current){
+        if(current.tunActive)return "tun";
+        var sp=current.systemProxy;
+        if(sp==null||sp.confirmRequired||sp.repairRequired||NeedsProxyCheck(sp))return "";
+        return sp.applied?"system":"local";
+    }
+    void RememberTakeover(string mode){
+        if(speedPrefs.Takeover==mode)return;
+        speedPrefs.Takeover=mode;
+        SaveSpeedSettings();
+    }
     void UpdateSystemProxy(){
         var sp=state.systemProxy;
         bool applied=sp!=null&&sp.applied;
         bool confirm=sp!=null&&sp.confirmRequired;
         if(state.tunActive){
             Get<RadioButton>("TakeoverTun").IsChecked=true;
-        }else if(applied||confirm){
+        }else if(applied||confirm||NeedsProxyCheck(sp)){
             Get<RadioButton>("TakeoverSystem").IsChecked=true;
         }else if(state.connected){
             Get<RadioButton>("TakeoverLocal").IsChecked=true;
+        }else{
+            string choice=speedPrefs.Takeover=="local"?"Local":
+                speedPrefs.Takeover=="tun"&&state.supportsTun?"Tun":"System";
+            Get<RadioButton>("Takeover"+choice).IsChecked=true;
         }
-        // Offline, the checked option is the user's choice for the next connection.
         string text;
         if(state.tunActive&&!confirm){
             text="TUN 已连接，未修改系统代理。";
+        }else if(!state.connected&&(sp==null||sp.status=="idle")&&state.status!="error"){
+            text="未连接，尚未接管系统代理。";
         }else if(sp==null){
             text=state.status=="error"?"无法确认系统代理状态，请刷新或检查恢复记录。":"系统代理：手动代理，未修改系统设置。";
         }else if(sp.applied){
@@ -2160,6 +2182,7 @@ namespace RelayHarbor.Standalone {
         }else{
             text="系统代理：手动代理，未修改系统设置。";
         }
+        if(state.connected&&NeedsProxyCheck(sp))text+=" 点击「系统代理」可重新核验并尝试接管。";
         Get<TextBlock>("ProxyInfo").Text=RedactForDiagnostics(text);
     }
     StGroup SelectedGroupDef(){
@@ -2444,7 +2467,7 @@ namespace RelayHarbor.Standalone {
             }
         }
         string mode=Get<RadioButton>("TakeoverTun").IsChecked==true?"tun":
-            Get<RadioButton>("TakeoverSystem").IsChecked==true?"system":"local";
+            Get<RadioButton>("TakeoverLocal").IsChecked==true?"local":"system";
         var cmd=TakeoverCommand("connect",mode);
         cmd["port"]=port;
         Execute(cmd);

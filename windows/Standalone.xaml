@@ -452,8 +452,8 @@
         </Border>
         <Border x:Name="TakeoverCard" Style="{StaticResource AtlasCell}" Grid.Row="1" Grid.Column="0" BorderThickness="0,1,0,0"><StackPanel VerticalAlignment="Center">
          <DockPanel Height="26"><TextBlock x:Name="HeroCaption" DockPanel.Dock="Right" Style="{StaticResource Meta}" VerticalAlignment="Center" FontSize="12"/><StackPanel Orientation="Horizontal"><Viewbox Width="16" Height="16"><Canvas Width="24" Height="24"><Path Data="M3 4H21V17H3Z M8 21H16 M12 17V21" Stroke="{DynamicResource AccentInk}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeLineJoin="Round"/></Canvas></Viewbox><TextBlock Style="{StaticResource Metric}" Margin="7,0,0,0" VerticalAlignment="Center" Text="接管方式"/></StackPanel></DockPanel>
-         <UniformGrid Rows="1" Height="50" Margin="-3,8,-3,0"><RadioButton x:Name="TakeoverLocal" GroupName="TakeoverMode" IsChecked="True" Style="{StaticResource AtlasChoice}" AutomationProperties.Name="手动代理" ToolTip="仅手动配置了本机 HTTP 或 SOCKS5 地址的应用会使用代理。不会修改系统设置。"><StackPanel><Viewbox Width="16" Height="16"><Canvas Width="24" Height="24"><Path Data="M4 20L20 4M6 4H20V18" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeLineJoin="Round"/></Canvas></Viewbox><TextBlock Text="手动代理" HorizontalAlignment="Center" Margin="0,3,0,0"/></StackPanel></RadioButton>
-          <RadioButton x:Name="TakeoverSystem" GroupName="TakeoverMode"  Style="{StaticResource AtlasChoice}" AutomationProperties.Name="系统代理"><StackPanel><Viewbox Width="16" Height="16"><Canvas Width="24" Height="24"><Path Data="M3 4H21V17H3Z M8 21H16 M12 17V21" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeLineJoin="Round"/></Canvas></Viewbox><TextBlock Text="系统代理" HorizontalAlignment="Center" Margin="0,3,0,0"/></StackPanel></RadioButton>
+         <UniformGrid Rows="1" Height="50" Margin="-3,8,-3,0"><RadioButton x:Name="TakeoverLocal" GroupName="TakeoverMode" Style="{StaticResource AtlasChoice}" AutomationProperties.Name="手动代理" ToolTip="仅手动配置了本机 HTTP 或 SOCKS5 地址的应用会使用代理。不会修改系统设置。"><StackPanel><Viewbox Width="16" Height="16"><Canvas Width="24" Height="24"><Path Data="M4 20L20 4M6 4H20V18" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeLineJoin="Round"/></Canvas></Viewbox><TextBlock Text="手动代理" HorizontalAlignment="Center" Margin="0,3,0,0"/></StackPanel></RadioButton>
+          <RadioButton x:Name="TakeoverSystem" GroupName="TakeoverMode" IsChecked="True" Style="{StaticResource AtlasChoice}" AutomationProperties.Name="系统代理"><StackPanel><Viewbox Width="16" Height="16"><Canvas Width="24" Height="24"><Path Data="M3 4H21V17H3Z M8 21H16 M12 17V21" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeLineJoin="Round"/></Canvas></Viewbox><TextBlock Text="系统代理" HorizontalAlignment="Center" Margin="0,3,0,0"/></StackPanel></RadioButton>
           <RadioButton x:Name="TakeoverTun" GroupName="TakeoverMode" IsEnabled="False" Style="{StaticResource AtlasChoice}" AutomationProperties.Name="TUN 模式"><StackPanel><Viewbox Width="16" Height="16"><Canvas Width="24" Height="24"><Path Data="M12 2L21 6V11Q21 18 12 22Q3 18 3 11V6Z M8 11L11 14 16 9" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeLineJoin="Round"/></Canvas></Viewbox><TextBlock Text="TUN" HorizontalAlignment="Center" Margin="0,3,0,0"/></StackPanel></RadioButton></UniformGrid>
         </StackPanel></Border>
         <Border x:Name="NodeCell" Style="{StaticResource AtlasCell}" Grid.Row="1" Grid.Column="1" BorderThickness="1,1,0,0"><StackPanel VerticalAlignment="Center">
@@ -503,7 +503,7 @@
       <Grid VerticalAlignment="Center">
        <Grid.RowDefinitions><RowDefinition Height="32"/><RowDefinition Height="52"/><RowDefinition Height="32"/></Grid.RowDefinitions>
        <DockPanel>
-        <Button DockPanel.Dock="Right" x:Name="QuickSpeed" Style="{StaticResource Primary}" Height="28" FontSize="13" Padding="12,0" Content="测速" ToolTip="检测首页节点及住宅全程，目标为 Cloudflare 204"/>
+        <Button DockPanel.Dock="Right" x:Name="QuickSpeed" Style="{StaticResource Primary}" Height="28" FontSize="13" Padding="12,0" Content="测速" ToolTip="通过前置节点和住宅代理分别测试 Cloudflare 204"/>
         <Path Stroke="{DynamicResource AccentInk}" StrokeThickness="1.8" StrokeLineJoin="Round" Data="M0 8H4L7 1 11 15 14 8H19" VerticalAlignment="Center" Margin="0,0,8,0"/>
         <TextBlock Text="线路延迟" Style="{StaticResource Section}" VerticalAlignment="Center"/>
        </DockPanel>
@@ -515,7 +515,7 @@
          <Border x:Name="FrontBadge" HorizontalAlignment="Center"><TextBlock x:Name="FrontTime" FontFamily="Segoe UI" FontSize="18" FontWeight="SemiBold"/></Border>
         </StackPanel>
         <StackPanel Grid.Column="2" x:Name="HomeHop" VerticalAlignment="Center" Visibility="Collapsed">
-         <TextBlock x:Name="HomeLabel" Text="住宅全程" Style="{StaticResource Meta}" FontSize="12" HorizontalAlignment="Center"/>
+         <TextBlock x:Name="HomeLabel" Text="住宅测速" Style="{StaticResource Meta}" FontSize="12" HorizontalAlignment="Center"/>
          <Border x:Name="HomeBadge" HorizontalAlignment="Center"><TextBlock x:Name="HomeTime" FontFamily="Segoe UI" FontSize="18" FontWeight="SemiBold"/></Border>
         </StackPanel>
         <Button Grid.Row="1" x:Name="MapToggle" Style="{StaticResource Weak}" Height="28" Padding="0" FontSize="12" Content="收起地图"/>
