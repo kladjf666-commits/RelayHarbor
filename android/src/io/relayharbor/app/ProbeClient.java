@@ -70,17 +70,26 @@ final class ProbeClient {
         }
         throw new IOException();
     }
-    private static String body(InputStream in,Map<String,String> headers)throws IOException{
+    private static String body(InputStream in,Map<String,String> headers,int maxBytes)throws IOException{
         boolean chunked="chunked".equalsIgnoreCase(headers.get("transfer-encoding"));
+        boolean untilEof=!chunked&&!headers.containsKey("content-length");
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+        byte[] block=new byte[8192];
         do{
-            int count=chunked?Integer.parseInt(line(in).split(";",2)[0],16):Integer.parseInt(headers.getOrDefault("content-length","16384"));
-            if(count<0||count>16384-bytes.size())throw new IOException();
+            int count=chunked?Integer.parseInt(line(in).split(";",2)[0],16):
+                untilEof?maxBytes:Integer.parseInt(headers.get("content-length"));
+            if(count<0||count>maxBytes-bytes.size())throw new IOException();
             if(count==0)break;
-            for(int i=0;i<count;i++){
-                int b=in.read();if(b<0){if(chunked)throw new EOFException();break;}bytes.write(b);
+            while(count>0){
+                int n=in.read(block,0,Math.min(count,block.length));
+                if(n<0){
+                    if(!untilEof)throw new EOFException();
+                    break;
+                }
+                bytes.write(block,0,n);count-=n;
             }
             if(chunked&&!line(in).isEmpty())throw new IOException();
+            if(untilEof&&count==0&&in.read()!=-1)throw new IOException();
         }while(chunked);
         return bytes.toString("UTF-8");
     }
@@ -91,6 +100,9 @@ final class ProbeClient {
         void cancel(){cancelled=true;Socket s=current;if(s!=null)close(s);}
         boolean stopped(){return cancelled;}
         Result send(Gate gate,String route,String url,boolean get,int limit){
+            return send(gate,route,url,get,limit,16384);
+        }
+        Result send(Gate gate,String route,String url,boolean get,int limit,int maxBytes){
             long start=System.nanoTime();
             String stage="地址",host="";
             Socket raw=new Socket(Proxy.NO_PROXY);
@@ -132,7 +144,7 @@ final class ProbeClient {
                     key=Base64.getEncoder().encodeToString(nonce);
                 }
                 String request=(ws||get?"GET ":"HEAD ")+path+" HTTP/1.1\r\nHost: "+(u.getPort()<0?host:dest)+
-                    "\r\nUser-Agent: RelayHarbor/1.0\r\nAccept-Encoding: identity\r\n"+
+                    "\r\nUser-Agent: RelayHarbor-Android\r\nAccept-Encoding: identity\r\n"+
                     (ws?"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: "+key+"\r\n":"Connection: close\r\n")+"\r\n";
                 s.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
                 Map<String,String> attrs=new HashMap<>();
@@ -144,7 +156,7 @@ final class ProbeClient {
                     if(!Arrays.asList(attrs.getOrDefault("connection","").toLowerCase(Locale.ROOT).split("\\s*,\\s*")).contains("upgrade")||
                         !expected.equals(attrs.get("sec-websocket-accept"))||!"websocket".equalsIgnoreCase(attrs.get("upgrade")))throw new IOException();
                 }
-                return new Result(stage,host,status,start,false,get&&status==200?body(in,attrs):"");
+                return new Result(stage,host,status,start,false,get&&status==200?body(in,attrs,maxBytes):"");
             }catch(Exception e){
                 return new Result(stage,host,0,start,e instanceof SocketTimeoutException||deadline.isDone()||
                     System.nanoTime()-start>=limit*1000000L,"");

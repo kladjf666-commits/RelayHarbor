@@ -1,4 +1,5 @@
 """Emulator-only HTTP fixtures. No network forwarding, no external addresses."""
+import json
 import socketserver
 import threading
 import time
@@ -36,6 +37,22 @@ class Chain(socketserver.StreamRequestHandler):
                 time.sleep(.065)
                 print("Latency check",verdict.decode(),flush=True)
                 self.wfile.write(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            elif line.startswith((b"GET /updates ", b"GET /updates-ok ", b"GET /updates-direct ", b"GET /updates-down ")):
+                print("Update", verdict.decode(), flush=True)
+                if (verdict == b"DIRECT" and line.startswith(b"GET /updates ") or
+                        verdict == b"FRONT" and line.startswith(b"GET /updates-direct ") or
+                        line.startswith(b"GET /updates-down ")):
+                    time.sleep(2)
+                    self.wfile.write(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n")
+                    return
+                tags = ["windows-99.0", "android-1.9", "android-1.10", "android-1.10-beta", "android-20.0", "android-30.0"]
+                releases = [dict(tag_name=tag, draft=i==4, prerelease=i==5) for i, tag in enumerate(tags)]
+                releases[0]["body"] = "x"*20000
+                body = json.dumps(releases).encode()
+                self.wfile.write(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+                for chunk in [body[:64], body[64:]]:
+                    self.wfile.write(b"%x\r\n" % len(chunk)+chunk+b"\r\n")
+                self.wfile.write(b"0\r\n\r\n")
             elif line.startswith(b"GET /location "):
                 value = {b"DIRECT": b"1", b"FRONT": b"2", b"RESIDENTIAL": b"3"}[verdict]
                 body = b'{"ip":"192.0.2.'+value+b'","country":"ZZ","loc":"30,'+value+b'0"}'

@@ -1,6 +1,6 @@
 # Android 验收矩阵
 
-[1.0 验收记录](validation-1.0.md) · [0.4.0 实测结果与复跑方法](validation-0.4.0.md) · [0.3.0 实测结果与复跑方法](validation-0.3.0.md)
+[1.0.1 验收记录](validation-1.0.1.md) · [1.0 验收记录](validation-1.0.md) · [0.4.0 实测结果与复跑方法](validation-0.4.0.md) · [0.3.0 实测结果与复跑方法](validation-0.3.0.md)
 
 从仓库根目录检查本机 JDK 17、Android SDK 35、Build Tools 35.0.0 和 build/android-tools 下的输入。依赖齐全后运行 `python android/build.py --abi all`。构建脚本会运行 JVM 测试，离线构建可复用已校验的依赖。安装覆盖测试须使用同签名包与专用设备。
 

@@ -1,11 +1,16 @@
 """Reproducible tool inputs. Supply a local JDK 17, Android SDK 35, and optionally --fetch."""
-import argparse, hashlib, os, shutil, subprocess, tempfile, urllib.request, zipfile
+import argparse, hashlib, os, re, shutil, subprocess, tempfile, urllib.request, zipfile
 from pathlib import Path
+from xml.etree import ElementTree
 
 HERE = Path(__file__).resolve().parent
 BUILD = HERE.parent / "build"
 CACHE = BUILD / "android-tools"
-OUT = BUILD / "android"
+APP_VERSION = ElementTree.parse(HERE/"AndroidManifest.xml").getroot().attrib["{http://schemas.android.com/apk/res/android}versionName"]
+if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", APP_VERSION):
+    raise SystemExit("Invalid Android versionName")
+RELEASE = BUILD / "releases" / "android" / APP_VERSION
+ACCEPTANCE = BUILD / "acceptance" / "android" / APP_VERSION
 VERSION = "2.11.38"
 ABI = {
     "arm64-v8a": "8bb175599698c65590a16f58a0398e9ceef7c356a9cc6ba6b75edca007ea72ca",
@@ -47,7 +52,7 @@ def build_fixture(name, source, manifest, t, tools, platform, jar, classes, java
     with zipfile.ZipFile(folder/"base.apk","a") as z:
         z.write(folder/"classes.dex","classes.dex")
     run(tools/("zipalign"+EXT),"-f","4",folder/"base.apk",folder/"aligned.apk")
-    apk=OUT/(name+".apk")
+    apk=ACCEPTANCE/(name+".apk")
     run(java,"-jar",tools/"lib/apksigner.jar","sign","--ks",keystore,"--ks-pass","pass:android","--out",apk,folder/"aligned.apk")
     run(java,"-jar",tools/"lib/apksigner.jar","verify",apk)
 
@@ -58,7 +63,7 @@ def main():
     parser.add_argument("--test-apks", action="store_true", help="Also build the separate emulator probe and instrumentation")
     opt = parser.parse_args()
     CACHE.mkdir(parents=True, exist_ok=True)
-    OUT.mkdir(parents=True, exist_ok=True)
+    ACCEPTANCE.mkdir(parents=True, exist_ok=True)
     sdk = Path(os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME") or CACHE)
     platform = sdk / "platforms/android-35/android.jar"
     tools = sdk / "build-tools/35.0.0"
@@ -83,7 +88,7 @@ def main():
         run(java.with_name("keytool"+EXT),"-genkeypair","-keystore",keystore,"-alias","androiddebugkey",
             "-storepass","android","-keypass","android","-dname","CN=RelayHarbor Local Debug","-keyalg","RSA",
             "-keysize","3072","-validity","3650")
-    with tempfile.TemporaryDirectory(dir=OUT) as temp:
+    with tempfile.TemporaryDirectory(dir=ACCEPTANCE) as temp:
         t=Path(temp)
         classes=t/"classes"
         classes.mkdir()
@@ -105,8 +110,10 @@ def main():
         if opt.test_apks:
             build_fixture("probe","Probe.java","Probe.xml",t,tools,platform,jar,classes,java,javac,keystore)
             build_fixture("check","DeviceTest.java","AndroidManifest.xml",t,tools,platform,jar,classes,java,javac,keystore)
+        out = RELEASE if opt.abi == "all" else ACCEPTANCE
+        packages = []
         for abi, source in deps.items():
-            apk=OUT/f"RelayHarbor-1.0-{abi}.apk"
+            apk=t/f"RelayHarbor-{APP_VERSION}-{abi}.apk"
             shutil.copyfile(t/"base.apk",t/"raw.apk")
             with zipfile.ZipFile(source) as src,zipfile.ZipFile(t/"raw.apk","a",zipfile.ZIP_DEFLATED) as z:
                 for item in t.glob("classes*.dex"):
@@ -122,9 +129,16 @@ def main():
                 z.write(HERE/"Apache-2.0.txt","assets/Apache-2.0.txt")
             run(tools/("zipalign"+EXT),"-f","4",t/"raw.apk",t/"aligned.apk")
             sign=[java,"-jar",tools/"lib/apksigner.jar"]
-            run(*sign,"sign","--ks",keystore,"--ks-pass","pass:android","--out",apk,t/"aligned.apk")
+            run(*sign,"sign","--v4-signing-enabled","false","--ks",keystore,"--ks-pass","pass:android","--out",apk,t/"aligned.apk")
             run(*sign,"verify","--min-sdk-version","29",apk)
-            print(apk,hashlib.sha256(apk.read_bytes()).hexdigest())
+            packages.append((apk,hashlib.sha256(apk.read_bytes()).hexdigest()))
+        out.mkdir(parents=True,exist_ok=True)
+        sums=t/"SHA256SUMS.txt"
+        sums.write_bytes("".join(f"{digest}  {apk.name}\n" for apk,digest in packages).encode("ascii"))
+        for apk,digest in packages:
+            apk.replace(out/apk.name)
+            print(out/apk.name,digest)
+        sums.replace(out/sums.name)
 
 if __name__=="__main__":
     main()

@@ -234,7 +234,7 @@ public final class MainActivity extends Activity {
         root.removeAllViews();
         LinearLayout top=row();pad(top,PAGE_EDGE,12);
         ImageView icon=new ImageView(this);icon.setImageResource(R.drawable.icon);top.addView(icon,dp(32),dp(32));
-        grow(top,text("RelayHarbor  1.0",17,INK,true),10);
+        grow(top,text("RelayHarbor  "+AppUpdates.version(this),17,INK,true),10);
         boolean on=HarborVpn.connected;
         TextView chip=text(HarborVpn.busy?"处理中":HarborVpn.uncertain?"●  待确认":HarborVpn.locked?"●  保护中":on?"●  已连接":"○  未连接",12,HarborVpn.locked?RED:on?GREEN:MUTED,true);
         chip.setBackground(bg(dark?PALE:on?0xffdaf6ed:0xffe5ecf6,20));pad(chip,12,8);top.addView(chip);
@@ -297,6 +297,18 @@ public final class MainActivity extends Activity {
         ScrollView s=scroll;s.post(()->s.scrollTo(0,y));
     }
     void home(){
+        String update=AppUpdates.available(this);
+        if(!update.isEmpty()&&!update.equals(AppUpdates.prefs(this).getString("dismiss",""))){
+            LinearLayout banner=row();banner.setBackground(bg(PALE,16));pad(banner,CARD_INSET,4);
+            TextView link=text("发现新版本 "+update+"   ›",15,BLUE,true);
+            link.setMinHeight(dp(48));link.setGravity(Gravity.CENTER_VERTICAL);
+            action(link,bg(PALE,12),v->openRelease(update));grow(banner,link,0);
+            TextView hide=button("×",false,()->{
+                AppUpdates.prefs(this).edit().putString("dismiss",update).apply();render();
+            });
+            hide.setContentDescription("隐藏此版本提醒");banner.addView(hide,dp(48),dp(48));
+            add(content,banner,4);
+        }
         boolean on=HarborVpn.connected;
         FrameLayout hero=new FrameLayout(this);
         GradientDrawable grad=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff122d67,0xff215ac8,0xff4197ed});
@@ -1018,11 +1030,40 @@ public final class MainActivity extends Activity {
                 nextAuto=0;
                 if(!yes)HarborVpn.work.execute(()->{HarborVpn.cancelCheck();runOnUiThread(this::render);});
             }
-            runMonitor(m->m.settings(key));render();
+            if(key.equals(AppUpdates.AUTO))AppUpdates.settings(this);
+            else runMonitor(m->m.settings(key));
+            render();
         });
         r.addView(sw);add(box,r,0);
     }
+    void openRelease(String version){
+        if(!version.equals(AppUpdates.available(this)))return;
+        try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(AppUpdates.PAGE+version)));}
+        catch(ActivityNotFoundException e){Toast.makeText(this,"没有可打开 GitHub 的浏览器",Toast.LENGTH_LONG).show();}
+    }
+    void updateCard(){
+        SharedPreferences prefs=AppUpdates.prefs(this);
+        String update=AppUpdates.available(this);
+        long success=prefs.getLong("success",0);
+        boolean checking=AppUpdates.checking();
+        boolean blocked=HarborVpn.connected&&HarborVpn.locked;
+        String status=success==0?"尚未检查":"上次成功检查 "+date(success,"MM-dd HH:mm");
+        if(checking)status="正在检查 GitHub…";
+        else if(blocked)status="线路恢复后可检查更新";
+        else if(AppUpdates.failed(prefs))
+            status="检查失败，请稍后重试";
+        else if(success>0&&update.isEmpty())status="已是最新版本 · "+date(success,"MM-dd HH:mm");
+        LinearLayout box=card(),head=row(),info=col();
+        heading(info,"版本更新",status);grow(head,info,0);
+        TextView check=button("立即检查",false,()->AppUpdates.manual(this));
+        if(checking||blocked){check.setEnabled(false);check.setAlpha(.55f);}
+        head.addView(check);add(box,head,0);
+        if(!update.isEmpty())add(box,entry("Android "+update,"在 GitHub 查看更新并下载","查看  ›",()->openRelease(update)),8);
+        toggle(box,"自动检查更新",AppUpdates.AUTO,true);
+        add(box,label("每天在连接前通过原网络、连接后通过当前节点各检查一次。只提示正式版，不自动下载。"),0);
+    }
     void tools(){
+        updateCard();
         LinearLayout box=card();
         heading(box,"连接偏好","");
         toggle(box,"自动测速",RouteMonitor.AUTO,true);

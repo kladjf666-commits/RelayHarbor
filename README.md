@@ -5,7 +5,7 @@
 | 设备 | 下载 | 安装方式 |
 | --- | --- | --- |
 | Windows x64 | [1.1.1 正式版](https://github.com/kladjf666-commits/RelayHarbor/releases/download/windows-1.1.1/RelayHarbor-1.1.1-Windows-x64.zip) | 解压整个 ZIP，打开 `RelayHarbor.exe` |
-| Android 10 及以上 | [1.0 手机包](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.0/RelayHarbor-1.0-arm64-v8a.apk) · [x86_64 模拟器包](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.0/RelayHarbor-1.0-x86_64.apk) | 同签名旧版可直接覆盖安装 |
+| Android 10 及以上 | [1.0.1 手机包](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.0.1/RelayHarbor-1.0.1-arm64-v8a.apk) · [x86_64 模拟器包](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.0.1/RelayHarbor-1.0.1-x86_64.apk) | 同签名旧版可直接覆盖安装 |
 
 macOS 独立版尚未发布。请自备可信的订阅，使用住宅 IP 时还需准备住宅代理地址、端口及认证信息。
 

@@ -47,7 +47,7 @@ public final class DeviceTest extends Instrumentation {
         }
         if(ctx.getPackageManager().getPackageInfo(ctx.getPackageName(),0).versionCode>=9){
             ctx.getSharedPreferences("controls",Context.MODE_PRIVATE).edit().clear()
-                .putBoolean("speed",false).putBoolean("ip",false).commit();
+                .putBoolean("speed",false).putBoolean("ip",false).putBoolean("updateChecks",false).commit();
         }
         ui=(MainActivity)startActivitySync(new Intent(ctx,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         waitWork();
@@ -137,12 +137,24 @@ public final class DeviceTest extends Instrumentation {
             return;
         }
         final String base="http://10.0.2.2:39195";
+        boolean updates=Arrays.asList("updates","updates-ok","updates-direct","updates-down").contains(phase);
+        if(updates){
+            AppUpdates.prefs(ctx).edit().clear().commit();
+            RouteMonitor.prefs(ctx).edit().remove(AppUpdates.AUTO).commit();
+            // fixture routes 39193 DIRECT by default, so a successful second request must override it.
+            AppUpdates.endpoint="http://10.0.2.2:39193/"+phase;
+            expect(!AppUpdates.newer("1.0.0","1.0")&&AppUpdates.newer("1.10","1.9"),"version order");
+            expect(!AppUpdates.newer("1.20-rc1","1.0")&&!AppUpdates.newer("1.2/evil","1.0"),"invalid version");
+            expect(AppUpdates.latest("[]").isEmpty(),"empty feed");
+            expect(AppUpdates.delay(2,1,true)==AppUpdates.DAY-1&&AppUpdates.delay(1,2,true)==0,"24h or clock reset");
+            expect(AppUpdates.delay(AppUpdates.DAY+1,1,true)==0&&AppUpdates.delay(AppUpdates.RETRY+1,1,false)==0,"expired");
+        }
         if(phase.equals("monitor")){
             RouteMonitor.lookup=base+"/location";
             RouteMonitor.first=RouteMonitor.second=base+"/generate_204";
             RouteMonitor.prefs(ctx).edit().putBoolean("ip",true).putBoolean("notice",true).commit();
         }
-        expect(phase.equals("guard")||phase.equals("monitor")||phase.equals("watch")||phase.equals("routes")||phase.equals("live")||phase.equals("interrupt")||phase.equals("primary"),"unknown phase");
+        expect(updates||phase.equals("guard")||phase.equals("monitor")||phase.equals("watch")||phase.equals("routes")||phase.equals("live")||phase.equals("interrupt")||phase.equals("primary"),"unknown phase");
         expect(VpnService.prepare(ctx)==null,"authorize VPN on test emulator first");
         act(()->ui.startVpn());
         Thread.sleep(1200);waitWork();
@@ -166,6 +178,50 @@ public final class DeviceTest extends Instrumentation {
             step("interrupted switch retained active ID");return;
         }
         try{
+            if(updates){
+                SharedPreferences store=AppUpdates.prefs(ctx);
+                awaitResult(()->!AppUpdates.checking());
+                long direct=store.getLong("direct",0),proxy=store.getLong("proxy",0);
+                boolean directOk=phase.equals("updates-ok")||phase.equals("updates-direct");
+                boolean proxyOk=phase.equals("updates-ok")||phase.equals("updates");
+                expect(direct>0&&proxy>0&&store.getBoolean("directOk",false)==directOk
+                    &&store.getBoolean("proxyOk",false)==proxyOk,"before/after results");
+                expect(AppUpdates.failed(store)==(!directOk&&!proxyOk),"combined result");
+                if(!directOk&&!proxyOk){
+                    expect(AppUpdates.available(ctx).isEmpty()&&AppUpdates.proxy.remaining(ctx)<=AppUpdates.RETRY,"backoff");
+                    step("both failed, VPN unaffected");return;
+                }
+                expect(AppUpdates.proxy.remaining(ctx)>AppUpdates.RETRY&&AppUpdates.direct.remaining(ctx)>AppUpdates.RETRY,"daily");
+                expect("1.10".equals(AppUpdates.available(ctx)),"stable Android tag");
+                step(phase+" before+proxy, 1.10");
+                act(()->ui.tab(3));
+                waitForIdleSync();Thread.sleep(350);
+                shell("screencap -p /sdcard/rh-updates.png");
+                act(()->ui.toggleVPN());Thread.sleep(500);waitWork();
+                expect(!HarborVpn.connected,"disconnect");
+                act(()->ui.startVpn());Thread.sleep(1200);waitWork();
+                expect(HarborVpn.connected&&!AppUpdates.checking()&&direct==store.getLong("direct",0)
+                    &&proxy==store.getLong("proxy",0),"reconnect throttled");
+                step("reconnect throttled");
+                act(()->AppUpdates.manual(ctx));
+                awaitResult(()->!AppUpdates.checking());
+                expect(store.getLong("proxy",0)>proxy&&store.getLong("direct",0)==direct,"manual proxy");
+                if(phase.equals("updates-ok")){
+                    long last=store.getLong("proxy",0);
+                    store.edit().putLong("proxy",System.currentTimeMillis()-AppUpdates.DAY+1000).commit();
+                    act(()->AppUpdates.settings(ctx));
+                    awaitResult(()->store.getLong("proxy",0)>last);
+                    expect(store.getLong("direct",0)==direct,"no direct while connected");
+                    step("timer");
+                }
+                RouteMonitor.prefs(ctx).edit().putBoolean(AppUpdates.AUTO,false).commit();
+                store.edit().clear().commit();
+                act(()->AppUpdates.settings(ctx));
+                act(()->ui.change(x->{}));
+                expect(!AppUpdates.checking()&&store.getAll().isEmpty(),"disabled");
+                step("manual + off");
+                return;
+            }
             if(phase.equals("guard")){
                 RouteMonitor.first=RouteMonitor.second=base+"/generate_204";
                 RouteMonitor m=RouteMonitor.active;
@@ -325,6 +381,10 @@ public final class DeviceTest extends Instrumentation {
             act(()->ui.change(x->x.choices.put("Select","TestBackup")));
             step("restore");
         }finally{
+            if(updates){
+                AppUpdates.prefs(ctx).edit().clear().commit();
+                RouteMonitor.prefs(ctx).edit().putBoolean(AppUpdates.AUTO,false).commit();
+            }
             RouteMonitor.prefs(ctx).edit().putBoolean("ip",false).putBoolean("switch",false).putBoolean("cross",false).commit();
             if(HarborVpn.connected)act(()->ui.toggleVPN());
             Thread.sleep(500);waitWork();Vault.save(ctx,p);

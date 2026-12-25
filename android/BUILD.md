@@ -9,7 +9,15 @@ python android/build.py --abi all
 python android/build.py --abi arm64-v8a
 ```
 
-缺少依赖时可以追加 `--fetch` 从官方源下载。在 `build/android-tools/` 缓存经 SHA-256 校验的 SnakeYAML 和 CMFA 官方 APK。只提取 libbridge、libclash 和三份地理数据库。应用界面、Android 服务和策略编译逻辑由本项目实现。构建时运行 JVM 测试、生成本地调试密钥、签名并校验 APK。产物在 `build/android/`，不要发布本地签名密钥。
+缺少依赖时可以追加 `--fetch` 从官方源下载。在 `build/android-tools/` 缓存经 SHA-256 校验的 SnakeYAML 和 CMFA 官方 APK。只提取 libbridge、libclash 和三份地理数据库。应用界面、Android 服务和策略编译逻辑由本项目实现。构建时运行 JVM 测试、生成本地调试密钥、签名并校验 APK。不要发布本地签名密钥。
+
+## 版本目录
+
+版本号取自 AndroidManifest.xml 中的 versionName。
+
+- `--abi all` 将两个已签名 APK 和 SHA256SUMS.txt 写入 `build/releases/android/<版本号>/`。发布前核对两包签名与上个版本一致。GitHub 使用标签 `android-<版本号>`，只上传这三个文件。
+- 单架构构建、独立探针 probe.apk 和插桩 check.apk 放在 `build/acceptance/android/<版本号>/`。单架构构建的校验文件只列出本次生成的 APK。
+- 历史验收记录里的 `build/android/` 是旧路径。按上述规则查找对应版本，未发布的 0.4.0 候选包在验收目录。
 
 ## 本地验证
 
@@ -22,4 +30,17 @@ python android/build.py --abi arm64-v8a
 构建会同时执行 ImportTest 和 WatchTest，分别验证导入与命名、自动切换时序和本地 HTTP/WS 探测。网络测试不依赖公网。
 
 
-使用 `python android/build.py --abi all --test-apks` 可额外构建独立的 probe.apk 和 check.apk，仅用于专用模拟器。测试操作、实测结果和未覆盖范围见 [1.0 验收记录](docs/validation-1.0.md) · [0.4.0 验收记录](docs/validation-0.4.0.md)和[早期环境准备](docs/validation-0.3.0.md)。
+使用 `python android/build.py --abi all --test-apks` 可额外构建独立的 probe.apk 和 check.apk，仅用于专用模拟器。测试操作、实测结果和未覆盖范围见 [1.0.1 验收记录](docs/validation-1.0.1.md) · [1.0 验收记录](docs/validation-1.0.md) · [0.4.0 验收记录](docs/validation-0.4.0.md)和[早期环境准备](docs/validation-0.3.0.md)。
+
+## 更新检测回归
+
+使用已授权 VPN、已导入测试订阅的专用模拟器，启动 `python android/test/mock.py`，按[插桩说明](docs/validation-0.4.0.md#复跑方法)安装测试 APK。
+
+```sh
+adb shell am instrument -w -e phase updates io.relayharbor.check/io.relayharbor.app.DeviceTest
+adb shell am instrument -w -e phase updates-direct io.relayharbor.check/io.relayharbor.app.DeviceTest
+adb shell am instrument -w -e phase updates-down io.relayharbor.check/io.relayharbor.app.DeviceTest
+adb shell am instrument -w -e phase updates-ok io.relayharbor.check/io.relayharbor.app.DeviceTest
+```
+
+分别模拟直连失败、代理失败、两路失败和两路成功。回显端口 39193 在测试订阅中默认直连，日志应同时出现 Update DIRECT 和 Update FRONT。检查版本排序、草稿和预发布过滤、分块响应、重连限频、手动检查和关闭开关。updates-ok 将上次成功时间前移到离满 24 小时还剩 1 秒，确认 VPN 持续连接时只重查代理路径。

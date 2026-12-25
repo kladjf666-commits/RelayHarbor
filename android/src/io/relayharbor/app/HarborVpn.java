@@ -81,6 +81,7 @@ public final class HarborVpn extends VpnService implements TunInterface {
             Profile p=null;
             try{
                 resetChecks();p=Vault.load(this);
+                AppUpdates.before(this);
                 if(p.hasOnly())isolate(p);
                 routes.beforeChange(true);
                 if(closing)return;
@@ -110,6 +111,7 @@ public final class HarborVpn extends VpnService implements TunInterface {
     }
     private void status(Profile p){
         routes.start(p,front,gate);
+        if(!locked&&!closing)AppUpdates.online(this,gate);
         if(monitor!=null)monitor.cancel(false);
         if(!locked && p.residential && p.hasOnly() && frontGroup)
             monitor=work.scheduleWithFixedDelay(()->checkFront(p),2,2,TimeUnit.SECONDS);
@@ -141,7 +143,7 @@ public final class HarborVpn extends VpnService implements TunInterface {
             if(!tmp.renameTo(dst))throw new IOException();
         }
         Bridge b=new Bridge();
-        b.nativeInit(home.getAbsolutePath(),"1.0",Build.VERSION.SDK_INT);
+        b.nativeInit(home.getAbsolutePath(),AppUpdates.version(ctx),Build.VERSION.SDK_INT);
         return b;
     }
     private void updateDns(LinkProperties lp){
@@ -400,6 +402,7 @@ public final class HarborVpn extends VpnService implements TunInterface {
     }
     // Keep the service's descriptor alive while the native adapter is replaced.
     private void pauseTun(){
+        AppUpdates.pause();
         if(attached){core.nativeStopTun();attached=false;}
     }
     private void establish(Builder b,boolean only)throws Exception{
@@ -518,7 +521,7 @@ public final class HarborVpn extends VpnService implements TunInterface {
         closing=true;routes.interrupt();busy=true;notifyState();
         work.execute(()->{
             if(active==this){
-                routes.disconnect();resetChecks();
+                AppUpdates.stop();routes.disconnect();resetChecks();
                 if(monitor!=null)monitor.cancel(false);
                 pauseTun();
                 if(route!=null)try{route.close();}catch(IOException ignored){}

@@ -13,7 +13,7 @@ final class RouteMonitor {
     static volatile RouteMonitor active;
     static volatile String first=ProbeClient.CF,second=ProbeClient.GOOGLE,lookup=ProbeClient.IP;
     static SharedPreferences prefs(Context ctx){return ctx.getSharedPreferences("controls",Context.MODE_PRIVATE);}
-    static boolean enabled(Context ctx,String key){return prefs(ctx).getBoolean(key,key.equals(AUTO)||key.equals(IP));}
+    static boolean enabled(Context ctx,String key){return prefs(ctx).getBoolean(key,key.equals(AUTO)||key.equals(IP)||key.equals(AppUpdates.AUTO));}
     static boolean compare(Context ctx){return enabled(ctx,IP)&&prefs(ctx).getBoolean("notice",false);}
     static final class Location {
         final String ip,country;
