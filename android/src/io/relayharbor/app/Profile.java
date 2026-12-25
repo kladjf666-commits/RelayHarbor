@@ -424,8 +424,12 @@ final class Profile extends Subscription {
         Plan(String payload,String front,boolean group){this.payload=payload;this.front=front;this.group=group;}
     }
     Plan plan(boolean deny,Map<String,Integer> uids){
+        return plan(deny,uids,null);
+    }
+    Plan plan(boolean deny,Map<String,Integer> uids,ProbeClient.Gate gate){
         Compiler compiler=new Compiler(deny,uids);
         Map<String,Object> config=compiler.compile();
+        if(gate!=null)gate.install(config,compiler.primary,compiler.residential?compiler.exit():null);
         return new Plan(dump(config),compiler.primary,!compiler.primary.isEmpty());
     }
     String compile(){return plan(false,Collections.emptyMap()).payload;}

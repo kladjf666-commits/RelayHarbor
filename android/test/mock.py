@@ -21,6 +21,10 @@ class Chain(socketserver.StreamRequestHandler):
                     return
                 self.wfile.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
                 verdict = b"FRONT"
+                if line.startswith(b"CONNECT 10.0.2.2:39197 "):
+                    self.request_line()
+                    self.wfile.write(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
+                    return
                 if line.startswith(b"CONNECT 10.0.2.2:39192 "):
                     line = self.request_line()
                     if not line.startswith(b"CONNECT 10.0.2.2:39"):
@@ -32,6 +36,14 @@ class Chain(socketserver.StreamRequestHandler):
                 time.sleep(.065)
                 print("Latency check",verdict.decode(),flush=True)
                 self.wfile.write(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            elif line.startswith(b"GET /location "):
+                value = {b"DIRECT": b"1", b"FRONT": b"2", b"RESIDENTIAL": b"3"}[verdict]
+                body = b'{"ip":"192.0.2.'+value+b'","country":"ZZ","loc":"30,'+value+b'0"}'
+                self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body)+body)
+            elif line.startswith(b"HEAD /denied "):
+                self.wfile.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+            elif line.startswith(b"HEAD /slow "):
+                time.sleep(3)
             elif line.startswith(b"GET /probe "):
                 print(verdict.decode(), flush=True)
                 self.wfile.write(b"HTTP/1.1 200 "+verdict+b"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")

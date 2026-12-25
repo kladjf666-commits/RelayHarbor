@@ -5,7 +5,7 @@
 | 设备 | 下载 | 安装方式 |
 | --- | --- | --- |
 | Windows x64 | [1.1.1 正式版](https://github.com/kladjf666-commits/RelayHarbor/releases/download/windows-1.1.1/RelayHarbor-1.1.1-Windows-x64.zip) | 解压整个 ZIP，打开 `RelayHarbor.exe` |
-| Android 10 及以上 | [0.3.3 手机包](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-0.3.3/RelayHarbor-0.3.3-arm64-v8a.apk) · [x86_64 模拟器包](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-0.3.3/RelayHarbor-0.3.3-x86_64.apk) | 测试版。使用相同签名的旧版可直接覆盖安装 |
+| Android 10 及以上 | [1.0 手机包](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.0/RelayHarbor-1.0-arm64-v8a.apk) · [x86_64 模拟器包](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.0/RelayHarbor-1.0-x86_64.apk) | 同签名旧版可直接覆盖安装 |
 
 macOS 独立版尚未发布。请自备可信的订阅，使用住宅 IP 时还需准备住宅代理地址、端口及认证信息。
 
@@ -62,10 +62,12 @@ Firefox 按个人配置绑定。先完全退出 Firefox，再选择含 `prefs.js
 1. 在「订阅」添加 HTTPS 地址或导入本地 YAML，点选要使用的订阅。
 2. 回到首页，点策略组名称切组，点节点名称搜索、测速和选节点。自动组由内核选择。
 3. 点「连接 VPN」并确认系统授权。Android 同一用户只能同时运行一个 VPN，连接会替换已有 VPN。
-4. 需要住宅出口时，填写服务商提供的 HTTP、HTTPS 或 SOCKS5 配置，再开启住宅。住宅跟随首页当前节点。
+4. 需要住宅出口时，先在手动策略组选择具体节点，填写服务商提供的 HTTP、HTTPS 或 SOCKS5 配置，再开启住宅。住宅跟随首页当前节点。
 5. 在「应用」按名称或包名搜索，选择「仅住宅 IP」或「原 Clash 规则」。移除独立设置即可恢复默认。只有 VPN 连接期间分流才生效。
 
-升级时请保留原应用。卸载会清除加密设置。
+6. 在「工具」管理自动测速、出口 IP 对比、故障切换和线路诊断。首次连接前可关闭 IPinfo 查询。
+
+升级时请保留原应用。卸载会清除加密设置。详见 [Android 使用说明](android/README.md)。
 
 ## 常见问题
 

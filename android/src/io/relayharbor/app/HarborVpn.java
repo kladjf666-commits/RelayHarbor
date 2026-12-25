@@ -18,6 +18,7 @@ import org.json.*;
 
 public final class HarborVpn extends VpnService implements TunInterface {
     static final String STATE="io.relayharbor.app.STATE";
+    static final String CHANGED=STATE+".PROFILE";
     static final String STOP="io.relayharbor.app.STOP";
     static final ScheduledExecutorService work=Executors.newSingleThreadScheduledExecutor();
     static volatile boolean connected,busy,locked,uncertain,onlyTunnel;
@@ -27,6 +28,7 @@ public final class HarborVpn extends VpnService implements TunInterface {
     static volatile Set<String> measured=Collections.emptySet();
     private static long checkId;
     private static Bridge core;
+    static volatile ProbeClient.Gate gate;
     static long traffic(boolean total){
         if(!connected||core==null)return 0;
         return total?core.nativeQueryTrafficTotal():core.nativeQueryTrafficNow();
@@ -34,7 +36,8 @@ public final class HarborVpn extends VpnService implements TunInterface {
     private static final String CHANNEL="harbor";
     private static final int ID=101;
     private static volatile HarborVpn active;
-    private volatile boolean closing;
+    volatile boolean closing;
+    final RouteMonitor routes=new RouteMonitor(this);
     private boolean attached;
     private ParcelFileDescriptor route;
     private boolean isolated;
@@ -79,13 +82,15 @@ public final class HarborVpn extends VpnService implements TunInterface {
             try{
                 resetChecks();p=Vault.load(this);
                 if(p.hasOnly())isolate(p);
+                routes.beforeChange(true);
+                if(closing)return;
                 apply(p);
                 if(closing)return;
                 attach();
                 connected=true;
                 status(p);
             }catch(Throwable error){
-                issue=message(error);
+                issue=message(error);Journal.event(this,"内核或配置启动失败");
                 if(!closing && route!=null && p!=null && p.hasOnly()){
                     connected=true;
                     locked=true;
@@ -97,7 +102,14 @@ public final class HarborVpn extends VpnService implements TunInterface {
         });
         return START_NOT_STICKY;
     }
+    boolean refreshSelection(String group,String selected)throws Exception{
+        if(group.isEmpty())return false;
+        String raw=core.nativeQueryGroup(group,"Default");
+        if(raw==null||!raw.startsWith("{")||selected.equals(new JSONObject(raw).optString("now")))return false;
+        queryGroups();return true;
+    }
     private void status(Profile p){
+        routes.start(p,front,gate);
         if(monitor!=null)monitor.cancel(false);
         if(!locked && p.residential && p.hasOnly() && frontGroup)
             monitor=work.scheduleWithFixedDelay(()->checkFront(p),2,2,TimeUnit.SECONDS);
@@ -129,7 +141,7 @@ public final class HarborVpn extends VpnService implements TunInterface {
             if(!tmp.renameTo(dst))throw new IOException();
         }
         Bridge b=new Bridge();
-        b.nativeInit(home.getAbsolutePath(),"0.3.3",Build.VERSION.SDK_INT);
+        b.nativeInit(home.getAbsolutePath(),"1.0",Build.VERSION.SDK_INT);
         return b;
     }
     private void updateDns(LinkProperties lp){
@@ -161,14 +173,16 @@ public final class HarborVpn extends VpnService implements TunInterface {
     private void apply(Profile p)throws Exception{
         init();
         boolean ok=load(p,false);
-        if(p.hasOnly()&&p.residential&&(!ok||!safeFront(false))){
+        if(p.residential&&(!ok||!fixedFront()||!safeFront(false))){
+            Profile.require(p.hasOnly(),"住宅需要手动策略组中的具体代理节点，请返回首页选择");
             load(p,true);
             locked=true;
         }else locked=false;
     }
     private boolean load(Profile p,boolean deny)throws Exception{
         resetChecks();
-        Profile.Plan plan=p.plan(deny,updatePackages(p));
+        ProbeClient.Gate local=new ProbeClient.Gate();
+        Profile.Plan plan=p.plan(deny,updatePackages(p),local);
         updateDns(networks.getLinkProperties(networks.getActiveNetwork()));
         File dir=new File(getFilesDir(),p.id.equals("original")?"clash/session":"clash/session-"+p.id);
         dir.mkdirs();
@@ -190,8 +204,19 @@ public final class HarborVpn extends VpnService implements TunInterface {
             JSONObject selected=groups.get(choice.getKey());
             if(selected!=null&&!choice.getValue().equals(selected.optString("now")))applied=false;
         }
+        gate=local;
         front=plan.front;frontGroup=plan.group;
         return applied;
+    }
+    private boolean fixedFront(){
+        JSONObject g=groups.get(front);
+        if(g==null||!g.optBoolean("manual")||groups.containsKey(g.optString("now")))return false;
+        JSONArray nodes=g.optJSONArray("proxies");
+        if(nodes!=null)for(int i=0;i<nodes.length();i++){
+            JSONObject node=nodes.optJSONObject(i);
+            if(node!=null&&g.optString("now").equals(node.optString("name")))return !node.optBoolean("isGroup");
+        }
+        return false;
     }
     private boolean safeFront(boolean refresh)throws JSONException{
         String name=front;
@@ -217,6 +242,10 @@ public final class HarborVpn extends VpnService implements TunInterface {
             group=selected.optBoolean("isGroup")||groups.containsKey(name);
         }
         return !name.isEmpty()&&!name.startsWith(Profile.TAG)&&!Profile.bypass(name);
+    }
+    boolean switchable(){
+        try{return fixedFront()&&safeFront(false);}
+        catch(JSONException e){return false;}
     }
     private void checkFront(Profile p){
         if(closing||!connected||locked||active!=this)return;
@@ -255,17 +284,24 @@ public final class HarborVpn extends VpnService implements TunInterface {
     private static ScheduledFuture<?> deadline;
     static volatile Map<String,Map<String,Integer>> results=Collections.emptyMap();
     static final int FAILED=-1,TIMEOUT=-2;
+    private static final Watch.Cache expires=new Watch.Cache();
+    static int cached(String group,String name){
+        if(!expires.fresh(group+"\n"+name,SystemClock.elapsedRealtime()))return 0;
+        return results.getOrDefault(group,Collections.emptyMap()).getOrDefault(name,0);
+    }
     static void cancelCheck(){
         ++checkId;testing="";
         if(deadline!=null){deadline.cancel(false);deadline=null;}
         if(release!=null){release.run();release=null;}
     }
     static void resetChecks(){
-        cancelCheck();measured=Collections.emptySet();results=Collections.emptyMap();
+        cancelCheck();expires.clear();measured=Collections.emptySet();results=Collections.emptyMap();
     }
-    static void checkGroup(Context context,Profile p,String name){
+    static void checkGroup(Context context,Profile p,String name){checkGroup(context,p,name,false);}
+    static void checkGroup(Context context,Profile p,String name,boolean automatic){
         Context ctx=context.getApplicationContext();
         work.execute(()->{
+            if(automatic&&(!testing.isEmpty()||!RouteMonitor.enabled(ctx,RouteMonitor.AUTO)))return;
             if(name.equals(testing)){
                 cancelCheck();broadcast(ctx);return;
             }
@@ -348,6 +384,8 @@ public final class HarborVpn extends VpnService implements TunInterface {
             }
             Map<String,Map<String,Integer>> updated=new HashMap<>(results);
             updated.put(group,delays);results=updated;measured=updated.keySet();
+            for(Map.Entry<String,Integer> e:delays.entrySet())
+                expires.put(group+"\n"+e.getKey(),e.getValue(),SystemClock.elapsedRealtime());
             if(status<0)issue="测速未完成，请检查节点配置或网络";
             if(status==0)issue="分组测速超时，请重试";
         }catch(Exception e){issue="无法读取节点延迟，请重试";}
@@ -419,17 +457,27 @@ public final class HarborVpn extends VpnService implements TunInterface {
         status(old);notifyState();
     }
     static void save(Context ctx,Profile p)throws Exception{
+        saveChecked(ctx,p,null);
+    }
+    static void saveChecked(Context ctx,Profile p,java.util.function.BooleanSupplier automatic)throws Exception{
         HarborVpn vpn=active;
         if(vpn==null||!connected){Vault.save(ctx,p);resetChecks();return;}
         Profile.require(!vpn.closing,"请等待 VPN 断开");
         Profile old=Vault.load(ctx);
         try{
+            vpn.routes.beforeChange(false);
             vpn.pauseTun();
             vpn.apply(p);
+            if(automatic!=null){
+                JSONObject g=groups.get(p.homeGroup);
+                Profile.require(automatic.getAsBoolean()&&!locked&&vpn.fixedFront()&&vpn.safeFront(false)
+                    &&g!=null&&g.optString("now").equals(p.choices.get(p.homeGroup)),"自动切换未确认");
+            }
             Profile.require(!vpn.closing,"VPN 已中断，已保留原配置");
             vpn.attach();
             Vault.save(ctx,p);
         }catch(Exception | LinkageError failure){
+            Journal.event(ctx,"内核切换失败 · 尝试恢复原配置");
             vpn.restore(old);
             throw failure;
         }
@@ -440,18 +488,23 @@ public final class HarborVpn extends VpnService implements TunInterface {
         if(connected){
             HarborVpn vpn=active;
             Profile.require(vpn!=null&&!vpn.closing,"请等待 VPN 断开");
-            if(locked||p.residential&&!group.equals(vpn.front)){save(ctx,p);return;}
+            if(locked||!group.equals(vpn.front)){save(ctx,p);return;}
             Profile old=Vault.load(ctx);
             try{
+                vpn.routes.beforeChange(false);
                 vpn.pauseTun();
                 Profile.require(core.nativePatchSelector(group,target),"切换失败，请刷新节点");
                 queryGroups();
                 Profile.require(groups.containsKey(group)&&target.equals(groups.get(group).optString("now")),
                     "未能确认节点，请刷新后重试");
-                if(p.hasOnly()&&p.residential&&!vpn.safeFront(false)){vpn.load(p,true);locked=true;}
+                if(p.residential&&(!vpn.fixedFront()||!vpn.safeFront(false))){
+                    Profile.require(p.hasOnly(),"住宅开启时请选择具体代理节点");
+                    vpn.load(p,true);locked=true;
+                }
                 vpn.attach();
                 Vault.save(ctx,p);
             }catch(Exception | LinkageError failure){
+                Journal.event(ctx,"内核切换失败 · 尝试恢复原配置");
                 vpn.restore(old);
                 throw failure;
             }
@@ -462,16 +515,16 @@ public final class HarborVpn extends VpnService implements TunInterface {
     }
     private synchronized void shutdown(){
         if(closing)return;
-        closing=true;busy=true;notifyState();
+        closing=true;routes.interrupt();busy=true;notifyState();
         work.execute(()->{
             if(active==this){
-                resetChecks();
+                routes.disconnect();resetChecks();
                 if(monitor!=null)monitor.cancel(false);
                 pauseTun();
                 if(route!=null)try{route.close();}catch(IOException ignored){}
                 route=null;locked=uncertain=onlyTunnel=false;
                 if(core!=null)core.nativeReset();
-                connected=false;groups=Collections.emptyMap();
+                gate=null;connected=false;groups=Collections.emptyMap();
                 active=null;
             }
             busy=false;

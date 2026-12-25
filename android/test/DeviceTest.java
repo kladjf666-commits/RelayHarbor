@@ -26,6 +26,13 @@ public final class DeviceTest extends Instrumentation {
     void execute()throws Exception{
         Profile p=Vault.load(ctx);
         expect(android.os.Build.MODEL.toLowerCase(Locale.ROOT).contains("sdk")||android.os.Build.FINGERPRINT.contains("generic"),"disposable emulator required");
+        if(phase.equals("fresh")&&p.yaml.isEmpty()){
+            String fixture=new String(Base64.getDecoder().decode(publicCert),"UTF-8");
+            p.insert("Beta");p.importText(fixture);p.choices.put("Select","TestFront");
+            p.insert("Alpha");p.importText(fixture);p.choices.put("Select","TestBackup");
+            p.host="10.0.2.2";p.port="39192";p.protocol="HTTP";
+            Vault.save(ctx,p);
+        }
         expect(p.saved.size()>=1&&"Alpha".equals(p.name),"missing fixture profiles");
         Subscription b=p.saved.values().iterator().next();
         if(phase.equals("seed")){
@@ -38,9 +45,25 @@ public final class DeviceTest extends Instrumentation {
             p.host="10.0.2.2";p.port="39192";p.protocol="HTTP";
             p.policies.put(PROBE,"original");Vault.save(ctx,p);step("0.2 seeded");return;
         }
+        if(ctx.getPackageManager().getPackageInfo(ctx.getPackageName(),0).versionCode>=9){
+            ctx.getSharedPreferences("controls",Context.MODE_PRIVATE).edit().clear()
+                .putBoolean("speed",false).putBoolean("ip",false).commit();
+        }
         ui=(MainActivity)startActivitySync(new Intent(ctx,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         waitWork();
         expect(ui.p!=null,"activity load");
+        if(phase.equals("fresh")){
+            expect(VpnService.prepare(ctx)!=null,"expected ungranted VPN");
+            boolean had=ui.p.favorites.contains("TestFront");
+            act(()->ui.favorite("TestFront"));
+            expect(Vault.load(ctx).favorites.contains("TestFront")!=had,"favorite");
+            act(()->ui.favorite("TestFront"));
+            expect(ui.delay("Select",new org.json.JSONObject().put("name","TestOffline"))==0,"unmeasured");
+            check(false);
+            expect(!HarborVpn.connected&&VpnService.prepare(ctx)!=null,"VPN access");
+            step("API "+Build.VERSION.SDK_INT+" favorites + offline without VPN");
+            return;
+        }
         if(phase.equals("upgrade")||phase.equals("retest")){
             expect(p.manualName&&"TestBackup".equals(p.choices.get("Select"))&&"TestFront".equals(b.choices.get("Select"))
                 &&"Select".equals(ui.p.homeGroup)&&"39192".equals(p.port)&&"original".equals(p.policies.get(PROBE)),"migration");
@@ -113,7 +136,14 @@ public final class DeviceTest extends Instrumentation {
             step("revoked file grant");
             return;
         }
-        expect(phase.equals("live")||phase.equals("interrupt")||phase.equals("primary"),"unknown phase");
+        final String base="http://10.0.2.2:39195";
+        if(phase.equals("monitor")){
+            RouteMonitor.lookup=base+"/location";
+            RouteMonitor.first=RouteMonitor.second=base+"/generate_204";
+            RouteMonitor.prefs(ctx).edit().putBoolean("ip",true).putBoolean("notice",true).commit();
+        }
+        expect(phase.equals("guard")||phase.equals("monitor")||phase.equals("watch")||phase.equals("routes")||phase.equals("live")||phase.equals("interrupt")||phase.equals("primary"),"unknown phase");
+        expect(VpnService.prepare(ctx)==null,"authorize VPN on test emulator first");
         act(()->ui.startVpn());
         Thread.sleep(1200);waitWork();
         expect(HarborVpn.connected,"connect "+HarborVpn.issue);
@@ -123,7 +153,7 @@ public final class DeviceTest extends Instrumentation {
             BroadcastReceiver stop=new BroadcastReceiver(){
                 @Override public void onReceive(Context c,Intent i){if(HarborVpn.busy)closing.countDown();}
             };
-            ctx.registerReceiver(stop,new IntentFilter(HarborVpn.STATE),Context.RECEIVER_NOT_EXPORTED);
+            listen(stop,HarborVpn.STATE);
             HarborVpn.work.execute(()->{
                 try{gate.await(10,TimeUnit.SECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}
             });
@@ -136,6 +166,104 @@ public final class DeviceTest extends Instrumentation {
             step("interrupted switch retained active ID");return;
         }
         try{
+            if(phase.equals("guard")){
+                RouteMonitor.first=RouteMonitor.second=base+"/generate_204";
+                RouteMonitor m=RouteMonitor.active;
+                act(()->ui.change(x->{
+                    x.residential=true;x.policies.put(PROBE,"only");
+                    x.yaml=x.yaml.replace("port: 39191","port: 39198");
+                }));
+                HarborVpn.work.submit(()->{m.watch=new Watch(1000,800,2500);}).get();
+                RouteMonitor.prefs(ctx).edit().putBoolean("switch",true).commit();
+                HarborVpn.work.submit(()->m.settings(RouteMonitor.SWITCH)).get();
+                awaitResult(()->m.message.contains("保留原线路"),120);
+                expect(Vault.load(ctx).id.equals(p.id)&&"TestBackup".equals(ui.currentNode("Select")),"unexpected cross");
+                step("no cross");
+                RouteMonitor.prefs(ctx).edit().putBoolean("switch",false).commit();
+                HarborVpn.work.submit(()->m.settings(RouteMonitor.SWITCH)).get();
+                probe("BLOCKED BLOCKED BLOCKED");
+                act(()->ui.change(x->{x.yaml=p.yaml;x.choices.put("Select","TestOffline");}));
+                RouteMonitor.prefs(ctx).edit().putBoolean("switch",true).commit();
+                HarborVpn.work.submit(()->m.settings(RouteMonitor.SWITCH)).get();
+                awaitResult(()->m.message.contains("正在验证备用节点"));
+                act(()->ui.selectNode("Select","TestBackup"));
+                expect("TestBackup".equals(Vault.load(ctx).choices.get("Select")),"manual priority");
+                probe("RESIDENTIAL RESIDENTIAL RESIDENTIAL");step("manual priority");
+                runOnMainSync(m.vpn::onRevoke);
+                awaitResult(()->!HarborVpn.connected);
+                expect(RouteMonitor.active==null&&HarborVpn.gate==null,"revoke");
+                step("revoke callback");
+                return;
+            }
+            if(phase.equals("monitor")){
+                RouteMonitor m=RouteMonitor.active;
+                awaitResult(()->!m.checkingIp);
+                expect(m.before!=null&&m.before.ip.endsWith(".1")&&m.after!=null&&m.after.ip.endsWith(".2"),"original to front");
+                act(()->ui.change(x->{x.residential=true;x.global=false;x.policies.clear();}));
+                awaitResult(()->!m.checkingIp);
+                expect(m.before.ip.endsWith(".2")&&m.after.ip.endsWith(".3"),"front to home");
+                step("IP 1→2→3");
+                act(()->{ui.mapOpen=true;ui.render();});
+                HarborVpn.work.submit(()->m.speed(true)).get();
+                awaitResult(()->!m.measuring);
+                expect(m.frontMs>0&&m.homeMs>0,"full chain latency");
+                step("front="+m.frontMs+" home="+m.homeMs);
+                expect(!ui.location(m.after).contains(m.after.ip),"IP masking");
+                shell("screencap -p /sdcard/rh-speed.png");
+                // Wait until the broadcast has laid out the replacement scroll view.
+                waitForIdleSync();
+                runOnMainSync(()->ui.scroll.scrollTo(0,ui.dp(560)));
+                waitForIdleSync();
+                Thread.sleep(350);
+                shell("screencap -p /sdcard/rh-map.png");
+                HarborVpn.work.submit(()->m.diagnose(base+"/denied")).get();
+                awaitResult(()->!m.diagnosing);
+                expect(m.report.contains("HEAD · 403"),"HEAD 403 "+m.report);
+                expect(!Journal.read(ctx).contains("/denied")&&!Journal.read(ctx).contains(m.after.ip),"log disclosure");
+                step("403 + log privacy");
+                HarborVpn.work.submit(()->m.diagnose(base+"/slow")).get();
+                act(()->ui.selectNode("Select","TestFront"));
+                awaitResult(()->!m.checkingIp);
+                expect(!m.diagnosing&&m.report.isEmpty()&&m.frontMs==0&&m.homeMs==0,"stale results");
+                act(()->ui.change(x->{x.port="39197";x.policies.put(PROBE,"only");}));
+                HarborVpn.work.submit(()->m.speed(true)).get();
+                awaitResult(()->!m.measuring);
+                expect(m.frontMs>0&&m.homeMs<0&&"TestFront".equals(ui.currentNode("Select")),"407 isolation");
+                probe("BLOCKED BLOCKED BLOCKED");step("407 isolation");
+                act(()->ui.toggleVPN());Thread.sleep(600);waitWork();
+                expect(m.before==null&&m.after==null&&RouteMonitor.active==null,"clear");
+                step("disconnect clear");
+                return;
+            }
+            if(phase.equals("watch")){
+                String test="http://10.0.2.2:39193/generate_204";
+                RouteMonitor.first=RouteMonitor.second=test;
+                act(()->ui.change(x->{x.residential=true;x.policies.put(PROBE,"only");x.choices.put("Select","TestOffline");}));
+                expect("TestOffline".equals(ui.currentNode("Select")),"disabled");
+                RouteMonitor rm=RouteMonitor.active;
+                ctx.getSharedPreferences("controls",Context.MODE_PRIVATE).edit().putBoolean("switch",true).commit();
+                HarborVpn.work.submit(()->{rm.watch=new Watch(500,1500,2500);}).get();step("disabled retained");
+                waitForSwitch(rm);
+                expect(!"TestOffline".equals(Vault.load(ctx).choices.get("Select")),"same subscription");
+                probe("RESIDENTIAL RESIDENTIAL RESIDENTIAL");
+                step("same subscription");
+                act(()->ui.change(x->{x.yaml=x.yaml.replace("port: 39191","port: 39198");}));
+                ctx.getSharedPreferences("controls",Context.MODE_PRIVATE).edit().putBoolean("cross",true).commit();
+                waitForSwitch(rm);
+                expect(b.id.equals(Vault.load(ctx).id),"cross subscription");
+                probe("RESIDENTIAL RESIDENTIAL RESIDENTIAL");
+                step("two rounds+cross");
+                return;
+            }
+            if(phase.equals("routes")){
+                act(()->ui.change(x->{x.residential=true;x.global=false;x.policies.clear();}));
+                for(String route:new String[]{"","front","home","policy"}){
+                    ProbeClient.Result r=new ProbeClient.Job().send(HarborVpn.gate,route,"http://10.0.2.2:39193/generate_204",false,3500);
+                    step(route+"="+r.summary());
+                    expect(route.isEmpty()?r.code==407:r.code==204,"gate "+route);
+                }
+                return;
+            }
             if(phase.equals("primary")){
                 expect("Select".equals(ui.p.homeGroup)&&"TestBackup".equals(ui.currentNode("Select")),"upgraded selection");
                 act(()->ui.change(x->{x.residential=true;x.global=true;x.policies.put(PROBE,"only");}));
@@ -197,9 +325,38 @@ public final class DeviceTest extends Instrumentation {
             act(()->ui.change(x->x.choices.put("Select","TestBackup")));
             step("restore");
         }finally{
+            RouteMonitor.prefs(ctx).edit().putBoolean("ip",false).putBoolean("switch",false).putBoolean("cross",false).commit();
             if(HarborVpn.connected)act(()->ui.toggleVPN());
             Thread.sleep(500);waitWork();Vault.save(ctx,p);
         }
+    }
+    void listen(BroadcastReceiver receiver,String action){
+        if(Build.VERSION.SDK_INT>=33)ctx.registerReceiver(receiver,new IntentFilter(action),Context.RECEIVER_NOT_EXPORTED);
+        else ctx.registerReceiver(receiver,new IntentFilter(action));
+    }
+    void awaitResult(java.util.function.BooleanSupplier condition)throws Exception{
+        awaitResult(condition,18);
+    }
+    void awaitResult(java.util.function.BooleanSupplier condition,int seconds)throws Exception{
+        CountDownLatch done=new CountDownLatch(1);
+        BroadcastReceiver signal=new BroadcastReceiver(){
+            public void onReceive(Context c,Intent i){if(condition.getAsBoolean())done.countDown();}
+        };
+        listen(signal,HarborVpn.STATE);
+        try{expect(condition.getAsBoolean()||done.await(seconds,TimeUnit.SECONDS),"monitor timeout");waitWork();}
+        finally{ctx.unregisterReceiver(signal);}
+    }
+    void waitForSwitch(RouteMonitor rm)throws Exception{
+        CountDownLatch done=new CountDownLatch(1);
+        BroadcastReceiver receiver=new BroadcastReceiver(){
+            @Override public void onReceive(Context c,Intent i){done.countDown();}
+        };
+        listen(receiver,HarborVpn.CHANGED);
+        try{
+            HarborVpn.work.execute(()->rm.settings(RouteMonitor.SWITCH));
+            expect(done.await(150,TimeUnit.SECONDS),"watch "+rm.message);
+            waitWork();
+        }finally{ctx.unregisterReceiver(receiver);}
     }
     String shell(String cmd)throws Exception{
         try(InputStream in=new ParcelFileDescriptor.AutoCloseInputStream(getUiAutomation().executeShellCommand(cmd))){
@@ -230,7 +387,7 @@ public final class DeviceTest extends Instrumentation {
                 if(HarborVpn.testing.isEmpty()&&HarborVpn.results.containsKey("Select"))done.countDown();
             }
         };
-        ctx.registerReceiver(receiver,new IntentFilter(HarborVpn.STATE),Context.RECEIVER_NOT_EXPORTED);
+        listen(receiver,HarborVpn.STATE);
         try{
             HarborVpn.checkGroup(ctx,ui.p,"Select");
             expect(done.await(70,TimeUnit.SECONDS),"callback deadline");

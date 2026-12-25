@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit;
 /** One bound request in :latency. Never prepares a VPN or touches the live core's home. */
 public final class LatencyService extends Service {
     private final Object lock=new Object();
-    private boolean closed;
+    private volatile boolean closed;
     private File config;
 
     @Override public IBinder onBind(Intent request){
@@ -24,6 +24,10 @@ public final class LatencyService extends Service {
             try{
                 Profile p=Vault.load(this);
                 Profile.require(p.id.equals(request.getStringExtra("id")),"订阅已切换");
+                if(request.getBooleanExtra("search",false)){
+                    search(request,p,HarborVpn.newCore(this,"latency"),result);
+                    reply.send(1,result);return;
+                }
                 p.policies.clear();p.residential=false;
                 Map<String,Object> cfg=p.parse();
                 Profile.require(mapEmpty(cfg,"proxy-providers")&&mapEmpty(cfg,"rule-providers"),"远程提供器需连接后测速");
@@ -64,6 +68,56 @@ public final class LatencyService extends Service {
             reply.send(status,result);
         },"latency").start();
         return new Binder();
+    }
+
+    // Probe candidates in this disposable process. Never patch the live selector to test it.
+    private void search(Intent req,Profile p,Bridge core,Bundle result)throws Exception{
+        boolean other=req.getBooleanExtra("other",false);
+        List<String> ids=other?new ArrayList<>(p.saved.keySet()):Collections.singletonList(p.id);
+        for(String id:ids){
+            if(closed)return;
+            p.activate(id);
+            p.policies.clear();p.residential=false;
+            try{
+                p.indexNodes();
+                String group=p.homeGroup;
+                if(group.isEmpty()||p.automatic.contains(group))continue;
+                ProbeClient.Gate local=new ProbeClient.Gate();
+                File dir=new File(getFilesDir(),"latency/candidates-"+id);
+                dir.mkdirs();
+                String text=p.plan(false,Collections.emptyMap(),local).payload;
+                synchronized(lock){
+                    if(closed)return;
+                    config=new File(dir,"config.yaml");
+                    try(FileOutputStream out=new FileOutputStream(config)){
+                        out.write(text.getBytes(StandardCharsets.UTF_8));
+                    }
+                }
+                HarborVpn.Loaded loaded=new HarborVpn.Loaded();
+                core.nativeLoad(loaded,dir.getAbsolutePath());
+                if(!loaded.ready.await(20,TimeUnit.SECONDS))throw new IOException();
+                config.delete();
+                if(!loaded.valid){if(!other)throw new IOException();continue;}
+                org.json.JSONObject g=new org.json.JSONObject(core.nativeQueryGroup(group,"Default"));
+                org.json.JSONArray nodes=g.getJSONArray("proxies");
+                for(int i=0;i<nodes.length()&&!closed;i++){
+                    org.json.JSONObject node=nodes.getJSONObject(i);
+                    String name=node.getString("name");
+                    if(!other&&name.equals(req.getStringExtra("skip")))continue;
+                    if(p.preview.containsKey(name)||node.optBoolean("isGroup")||Profile.bypass(name)||Profile.bypass(node.optString("type"))||name.startsWith(Profile.TAG))continue;
+                    if(!core.nativePatchSelector(group,name)||
+                        !name.equals(new org.json.JSONObject(core.nativeQueryGroup(group,"Default")).optString("now")))throw new IOException();
+                    ProbeClient.Result r=new ProbeClient.Job().health(local,ProbeClient.FRONT,
+                        req.getStringExtra("first"),req.getStringExtra("second"));
+                    if(r.healthy()){
+                        result.putString("found",id);result.putString("group",group);
+                        result.putString("node",name);result.putLong("snapshot",p.refreshed);
+                        return;
+                    }
+                }
+            }catch(Exception e){if(!other)throw e;}
+            finally{if(config!=null)config.delete();}
+        }
     }
     private static boolean mapEmpty(Map<String,Object> cfg,String section){
         return Profile.map(cfg.get(section)).isEmpty();

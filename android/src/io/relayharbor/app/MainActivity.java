@@ -17,15 +17,21 @@ import java.util.concurrent.Callable;
 import org.json.*;
 
 public final class MainActivity extends Activity {
-    static final int BG=0xfff3f6fb,INK=0xff152646,MUTED=0xff526b8b,BLUE=0xff1e5bdc,PALE=0xffeaf1ff,
+    int BG=0xfff3f6fb,INK=0xff152646,MUTED=0xff526b8b,BLUE=0xff1e5bdc,PALE=0xffeaf1ff,
         GREEN=0xff087f70,RED=0xffbb384b,WHITE=0xffffffff,LINE=0xffdfe7f3;
     static final int MATCH=-1,WRAP=-2;
     // On phones, cards and sheets share a 32 dp text inset from the screen edge.
     static final int PAGE_EDGE=16, CARD_INSET=16, SHEET_EDGE=12, FIELD_INSET=12;
     static final int SHEET_INSET=PAGE_EDGE+CARD_INSET-SHEET_EDGE-FIELD_INSET;
-    static final int VPN=71,FILE=72;
+    static final int VPN=71,FILE=72,EXPORT=74,ACCENT=0xff205bd6,SELECT=0xff163f88;
+    boolean dark,mapOpen,reveal,reloadPending;
+    RouteMonitor.Location revealedAddress;
+    String autoKey="";
+    long nextAuto;
+    Runnable autoTick=this::autoGroup;
     Profile p;
     int page;
+    boolean resetScroll;
     boolean busy,registered,resumed;
     String fileTarget="",refreshing="",failedRefresh="";
     Runnable trafficTick;
@@ -37,6 +43,12 @@ public final class MainActivity extends Activity {
     Dialog sheet;
     final BroadcastReceiver receiver=new BroadcastReceiver(){
         @Override public void onReceive(Context c,Intent i){
+            if(HarborVpn.CHANGED.equals(i.getAction())){
+                if(sheet!=null)sheet.dismiss();
+                if(busy)reloadPending=true;
+                else task(()->Vault.load(MainActivity.this),v->p=v);
+                return;
+            }
             render();
             if(refreshNodes!=null)refreshNodes.run();
         }
@@ -44,6 +56,11 @@ public final class MainActivity extends Activity {
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
         if(state!=null){page=state.getInt("tab");fileTarget=state.getString("fileTarget","");}
+        dark=(getResources().getConfiguration().uiMode&0x30)==0x20;
+        if(dark){
+            BG=0xff0d1524;WHITE=0xff172339;LINE=0xff304362;PALE=0xff203657;
+            INK=0xfff2f6ff;MUTED=0xffb0c3df;BLUE=0xff94bcff;GREEN=0xff64dfc3;RED=0xffff949d;
+        }
         root=col();
         root.setBackgroundColor(BG);
         if(Build.VERSION.SDK_INT>=30){
@@ -54,14 +71,15 @@ public final class MainActivity extends Activity {
             });
         }
         setContentView(root);
-        if(Build.VERSION.SDK_INT>=33)registerReceiver(receiver,new IntentFilter(HarborVpn.STATE),Context.RECEIVER_NOT_EXPORTED);
-        else registerReceiver(receiver,new IntentFilter(HarborVpn.STATE));
+        IntentFilter events=new IntentFilter(HarborVpn.STATE);events.addAction(HarborVpn.CHANGED);
+        if(Build.VERSION.SDK_INT>=33)registerReceiver(receiver,events,Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(receiver,events);
         registered=true;
         task(()->Vault.load(this),v->p=v);
     }
     @Override protected void onResume(){super.onResume();resumed=true;if(p!=null)render();}
     @Override protected void onPause(){
-        resumed=false;
+        resumed=false;reveal=false;root.removeCallbacks(autoTick);if(mapOpen)render();
         if(trafficTick!=null)root.removeCallbacks(trafficTick);
         super.onPause();
     }
@@ -88,7 +106,7 @@ public final class MainActivity extends Activity {
         }
     }
     @Override public void onBackPressed(){if(page!=0)tab(0);else super.onBackPressed();}
-    void tab(int n){page=n;error="";render();scroll.scrollTo(0,0);}
+    void tab(int n){page=n;error="";resetScroll=true;render();}
     int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
     LinearLayout col(){LinearLayout v=new LinearLayout(this);v.setOrientation(LinearLayout.VERTICAL);return v;}
     LinearLayout row(){LinearLayout v=new LinearLayout(this);v.setGravity(Gravity.CENTER_VERTICAL);v.setBaselineAligned(false);return v;}
@@ -118,9 +136,9 @@ public final class MainActivity extends Activity {
         v.setFocusable(true);v.setOnClickListener(listener);
     }
     TextView button(String name,boolean primary,Runnable click){
-        TextView b=text(name,15,primary?WHITE:BLUE,true);
+        TextView b=text(name,15,primary?Color.WHITE:BLUE,true);
         b.setGravity(Gravity.CENTER);b.setMinHeight(dp(48));
-        action(b,bg(primary?BLUE:PALE,12),v->{if(!busy&&!HarborVpn.busy)click.run();});
+        action(b,bg(primary?ACCENT:PALE,12),v->{if(!busy&&!HarborVpn.busy)click.run();});
         pad(b,12,8);
         if(busy||HarborVpn.busy){b.setAlpha(.55f);b.setEnabled(false);}
         return b;
@@ -167,6 +185,8 @@ public final class MainActivity extends Activity {
     }
     <T> void task(Callable<T> job,Consumer<T> done){
         if(busy)return;
+        RouteMonitor m=RouteMonitor.active;
+        if(m!=null&&p!=null)m.manual.incrementAndGet();
         busy=true;error="";HarborVpn.issue="";render();
         HarborVpn.work.execute(()->{
             try{
@@ -205,16 +225,19 @@ public final class MainActivity extends Activity {
     }
     void render(){
         if(root==null)return;
+        if(reloadPending&&!busy){reloadPending=false;task(()->Vault.load(this),v->p=v);return;}
+        root.removeCallbacks(autoTick);
+        if(resumed&&!busy&&page==0&&p!=null)root.postDelayed(autoTick,700);
         updateBack();
         if(trafficTick!=null){root.removeCallbacks(trafficTick);trafficTick=null;}
-        int y=scroll==null?0:scroll.getScrollY();
+        int y=resetScroll||scroll==null?0:scroll.getScrollY();resetScroll=false;
         root.removeAllViews();
         LinearLayout top=row();pad(top,PAGE_EDGE,12);
         ImageView icon=new ImageView(this);icon.setImageResource(R.drawable.icon);top.addView(icon,dp(32),dp(32));
-        grow(top,text("RelayHarbor",20,INK,true),12);
+        grow(top,text("RelayHarbor  1.0",17,INK,true),10);
         boolean on=HarborVpn.connected;
         TextView chip=text(HarborVpn.busy?"处理中":HarborVpn.uncertain?"●  待确认":HarborVpn.locked?"●  保护中":on?"●  已连接":"○  未连接",12,HarborVpn.locked?RED:on?GREEN:MUTED,true);
-        chip.setBackground(bg(on?0xffdaf6ed:0xffe5ecf6,20));pad(chip,12,8);top.addView(chip);
+        chip.setBackground(bg(dark?PALE:on?0xffdaf6ed:0xffe5ecf6,20));pad(chip,12,8);top.addView(chip);
         add(root,top,0);
         scroll=new ScrollView(this);scroll.setVerticalScrollBarEnabled(false);
         content=col();content.setPadding(dp(PAGE_EDGE),0,dp(PAGE_EDGE),dp(24));
@@ -230,10 +253,12 @@ public final class MainActivity extends Activity {
         String problem=error.isEmpty()?HarborVpn.issue:error;
         if(problem.isEmpty()&&p!=null)problem=p.previewIssue;
         if(!problem.isEmpty()){
-            TextView t=text(problem,14,RED,false);t.setBackground(bg(0xffffe9ea,12));pad(t,CARD_INSET,12);add(content,t,8);
+            TextView t=text(problem,14,RED,false);t.setBackground(bg(dark?0xff46242e:0xffffe9ea,12));pad(t,CARD_INSET,12);add(content,t,8);
         }
+        RouteMonitor session=RouteMonitor.active;
+        if(session==null||session.after!=revealedAddress){reveal=false;revealedAddress=null;}
         if(p!=null){
-            if(page==0)home();else if(page==1)subscription();else apps();
+            if(page==0)home();else if(page==1)subscription();else if(page==2)apps();else tools();
         }
         if(p!=null&&page==0){
             LinearLayout dock=col();pad(dock,PAGE_EDGE,8);dock.setBackgroundColor(WHITE);
@@ -243,8 +268,8 @@ public final class MainActivity extends Activity {
         }
         line(root);
         LinearLayout nav=row();nav.setBackgroundColor(WHITE);pad(nav,12,8);
-        String[] titles={"首页","订阅","应用"};
-        for(int n=0;n<3;n++){
+        String[] titles={"首页","订阅","应用","工具"};
+        for(int n=0;n<titles.length;n++){
             int idx=n;int color=page==idx?BLUE:MUTED;
             LinearLayout item=col();item.setGravity(Gravity.CENTER);item.setSelected(idx==page);
             final Path path=new Path();
@@ -253,6 +278,8 @@ public final class MainActivity extends Activity {
                 path.lineTo(15,21);path.lineTo(15,14);path.lineTo(9,14);path.lineTo(9,21);path.lineTo(3,21);path.close();
             }else if(n==1){
                 path.addRect(3,5,21,10,Path.Direction.CW);path.addRect(3,14,21,19,Path.Direction.CW);
+            }else if(n==3){
+                path.moveTo(2,13);path.lineTo(7,13);path.lineTo(10,4);path.lineTo(14,20);path.lineTo(17,11);path.lineTo(22,11);
             }else for(int x:new int[]{4,14})for(int topY:new int[]{4,14})path.addRect(x,topY,x+6,topY+6,Path.Direction.CW);
             View glyph=new View(this){
                 final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -274,14 +301,14 @@ public final class MainActivity extends Activity {
         FrameLayout hero=new FrameLayout(this);
         GradientDrawable grad=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff122d67,0xff215ac8,0xff4197ed});
         grad.setCornerRadius(dp(24));hero.setBackground(grad);hero.setClipToOutline(true);
-        hero.addView(new Beacon(this),new FrameLayout.LayoutParams(dp(144),dp(112),Gravity.END|Gravity.BOTTOM));
-        LinearLayout copy=col();pad(copy,CARD_INSET,20);
+        hero.addView(new Beacon(this),new FrameLayout.LayoutParams(dp(120),dp(94),Gravity.END|Gravity.BOTTOM));
+        LinearLayout copy=col();pad(copy,CARD_INSET,14);
 
-        add(copy,text(HarborVpn.uncertain?"待确认":HarborVpn.locked?"已阻断":on?"已连接":HarborVpn.busy?"请稍候":"未连接",28,WHITE,true),0);
+        add(copy,text(HarborVpn.uncertain?"待确认":HarborVpn.locked?"已阻断":on?"已连接":HarborVpn.busy?"请稍候":"未连接",23,Color.WHITE,true),0);
         add(copy,text(HarborVpn.uncertain?"请暂停使用仅住宅应用":HarborVpn.locked?"仅住宅应用暂停联网":on?(p.residential?(p.global?"全局住宅":"规则分流"):"原订阅分流"):p.yaml.isEmpty()?"先导入一份订阅":"订阅已就绪",14,0xffe4f0ff,false),4);
         hero.addView(copy,MATCH,WRAP);add(content,hero,4);
         if(on){
-            TextView flow=text("",13,WHITE,true);add(copy,flow,10);
+            TextView flow=text("",13,Color.WHITE,true);add(copy,flow,10);
             trafficTick=new Runnable(){
                 public void run(){
                     if(this!=trafficTick||!resumed||!HarborVpn.connected)return;
@@ -298,13 +325,21 @@ public final class MainActivity extends Activity {
             heading(retry,"住宅链路未确认",(HarborVpn.onlyTunnel?"其他应用暂时使用系统网络。":"")+"检查前置节点与订阅后重新应用。断开 VPN 将解除保护。");
             add(retry,button("重新应用",true,()->change(x->{})),12);
         }
-        if(!p.yaml.isEmpty())nodeCard();
+        if(!p.yaml.isEmpty()){
+            RouteMonitor monitor=RouteMonitor.active;
+            if(on&&monitor!=null&&!HarborVpn.locked)pathCards(monitor);
+            nodeCard();
+            if(on&&monitor!=null&&RouteMonitor.compare(this)&&!HarborVpn.locked)ipCard(monitor);
+        }
         LinearLayout box=card(),r=row();
         grow(r,text("住宅 IP",18,INK,true),0);
         Switch sw=new Switch(this);sw.setContentDescription("住宅 IP");sw.setChecked(p.residential);
         sw.setEnabled(!busy&&!HarborVpn.busy);sw.setMinHeight(dp(48));
         sw.setOnClickListener(v->{
             sw.setChecked(p.residential);
+            if(!p.residential&&!concrete(p.homeGroup,currentNode(p.homeGroup))){
+                error="请先在首页的手动策略组选择具体代理节点";render();return;
+            }
             if(p.host.isEmpty()){editResidential(true);return;}
             change(x->x.residential=!x.residential);
         });
@@ -326,6 +361,12 @@ public final class MainActivity extends Activity {
             startService(new Intent(this,HarborVpn.class).setAction(HarborVpn.STOP));return;
         }
         if(p.yaml.isEmpty()){tab(1);return;}
+        if(RouteMonitor.enabled(this,RouteMonitor.IP)&&!RouteMonitor.compare(this)){
+            new AlertDialog.Builder(this).setTitle("自动对比出口 IP")
+                .setMessage("连接前会通过原网络请求 IPinfo，对方可见你的公网 IP。连接后及切换线路时按当前规则查询，结果默认遮挡。可随时在工具页关闭。")
+                .setPositiveButton("同意并连接",(d,w)->consent(true))
+                .setNegativeButton("关闭对比并连接",(d,w)->consent(false)).show();return;
+        }
         HarborVpn.work.execute(HarborVpn::cancelCheck);
         Intent auth=android.net.VpnService.prepare(this);
         if(auth!=null)startActivityForResult(auth,VPN);else startVpn();
@@ -337,7 +378,15 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
-        if(request==VPN){
+        if(request==EXPORT&&result==RESULT_OK&&data!=null&&data.getData()!=null){
+            Uri dest=data.getData();
+            if("content".equals(dest.getScheme()))task(()->{
+                try(java.io.OutputStream out=getContentResolver().openOutputStream(dest,"wt")){
+                    out.write(Journal.read(this).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                }
+                return "日志已导出";
+            },msg->Toast.makeText(this,msg,Toast.LENGTH_SHORT).show());
+        }else if(request==VPN){
             if(result==RESULT_OK)startVpn();
             else{error="没有获得 VPN 授权";render();}
         }else if(request==FILE&&result==RESULT_OK&&data!=null&&data.getData()!=null){
@@ -348,7 +397,7 @@ public final class MainActivity extends Activity {
     }
 
     final class Sheet {
-        final Dialog dialog=new Dialog(MainActivity.this,android.R.style.Theme_Material_Light_NoActionBar);
+        final Dialog dialog=new Dialog(MainActivity.this,dark?android.R.style.Theme_Material_NoActionBar:android.R.style.Theme_Material_Light_NoActionBar);
         final LinearLayout body=col(), base=col();
         final ScrollView pane=new ScrollView(MainActivity.this);
         final TextView warning=text("",14,RED,false);
@@ -381,7 +430,7 @@ public final class MainActivity extends Activity {
                     FrameLayout.LayoutParams params=(FrameLayout.LayoutParams)base.getLayoutParams();
                     params.width=Math.max(1,Math.min(dp(520),width-2*dp(SHEET_EDGE)));
                     int desired=goal;
-                    if(refreshNodes!=null)desired=Math.min(goal,200+64*Math.max(3,visibleNodeCount));
+                    if(refreshNodes!=null)desired=Math.min(goal,306+74*Math.max(3,visibleNodeCount));
                     params.height=Math.max(1,Math.min((int)(height*.90f),dp(desired)));
                     super.onMeasure(widthSpec,heightSpec);
                 }
@@ -418,7 +467,7 @@ public final class MainActivity extends Activity {
     }
     EditText field(String hint,String value,boolean secret){
         EditText e=new EditText(this);e.setSingleLine();e.setSaveEnabled(false);e.setTextSize(15);
-        e.setTextColor(INK);e.setHintTextColor(0xff7084a1);
+        e.setTextColor(INK);e.setHintTextColor(MUTED);
         e.setInputType(InputType.TYPE_CLASS_TEXT|(secret?InputType.TYPE_TEXT_VARIATION_PASSWORD:InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS));
         e.setHint(hint);e.setText(value);e.setMinHeight(dp(48));
         StateListDrawable states=new StateListDrawable();
@@ -440,6 +489,7 @@ public final class MainActivity extends Activity {
             }
         };
         redraw.run();add(d.body,selector,0);
+        TextView note=label("使用 Mihomo，前置跟随首页节点。尚未集成 Xray。");pad(note,FIELD_INSET,0);add(d.body,note,8);
         EditText host=d.input("服务器","域名或 IP 地址",p.host,false);
         EditText port=d.input("端口","1 – 65535",p.port,false);port.setInputType(InputType.TYPE_CLASS_NUMBER);
         EditText user=d.input("用户名","可选",p.user,false);
@@ -483,8 +533,8 @@ public final class MainActivity extends Activity {
         if(ready){
             LinearLayout head=row();
             grow(head,text(p.title(),19,INK,true),0);
-            TextView badge=text("当前订阅",12,GREEN,true);
-            badge.setBackground(bg(0xffdef6ef,12));pad(badge,12,4);head.addView(badge);
+            TextView badge=text("✓ 当前订阅",12,Color.WHITE,true);
+            badge.setBackground(bg(SELECT,12));pad(badge,12,4);head.addView(badge);
             add(box,head,0);add(box,label(p.label),8);
             add(box,text(summary(p),13,MUTED,false),4);
             LinearLayout actions=row();
@@ -509,7 +559,7 @@ public final class MainActivity extends Activity {
             add(box,button("从文件导入",false,()->chooseFile("")),8);
             add(box,text("请只使用信任的订阅。节点选择与测速位于首页。",13,MUTED,false),12);
         }
-        footnote("RelayHarbor  0.3.3   ·   Mihomo / CMFA 2.11.38",12);
+        footnote("Mihomo / CMFA 2.11.38",12);
         add(content,button("开源许可",false,()->{
             Sheet s=new Sheet("开源许可");
             try{add(s.body,label(Vault.read(getAssets().open("NOTICE.md"))+"\n\n"+Vault.read(getAssets().open("COPYING"))
@@ -753,16 +803,13 @@ public final class MainActivity extends Activity {
     }
     int delay(String group,JSONObject node){
         if(node==null)return 0;
-        Integer ms=HarborVpn.results.getOrDefault(group,Collections.emptyMap()).get(node.optString("name"));
-        if(ms==null)return 0;
-        return ms==HarborVpn.TIMEOUT?ms:ms>0&&ms<65535?ms:HarborVpn.FAILED;
+        int ms=HarborVpn.cached(group,node.optString("name"));
+        return ms==0||ms==HarborVpn.TIMEOUT||ms>0&&ms<65535?ms:HarborVpn.FAILED;
     }
     String timing(String group,JSONObject node){
         if(group.equals(HarborVpn.testing))return "测速中…";
         int ms=delay(group,node);
-        if(ms>0)return ms+" ms";
-        if(ms==HarborVpn.TIMEOUT)return "超时";
-        if(ms==HarborVpn.FAILED)return "失败";
+        if(ms!=0)return latency(ms);
         return !HarborVpn.connected&&p.providers?"连接后可测速":"未测速";
     }
     void styleTest(TextView b,String group){
@@ -819,26 +866,210 @@ public final class MainActivity extends Activity {
         if(node==null)node=new JSONObject(Collections.singletonMap("name",now));
         String summary=(manual(key)?"当前节点":"自动选择")+"  ·  "+timing(key,node);
         add(box,entry(now.isEmpty()?(manual(key)?"选择节点":"自动选择"):now,summary,manual(key)?"切换  ›":"查看  ›",()->chooseGroup(key)),4);
+        if(manual(key))frequent(box,key);
+        RouteMonitor m=RouteMonitor.active;
+        if(m!=null&&!m.message.isEmpty())add(box,label(m.message),8);
     }
     void choosePrimary(String group){
         if(group.equals(p.homeGroup))return;
+        if(p.residential&&!concrete(group,currentNode(group))){error="住宅开启时需要具体代理节点，请先关闭住宅或选择其他手动组";render();return;}
         task(()->{
             Profile next=Vault.load(this);
             Profile.require(next.id.equals(p.id),"订阅已变更，请重新选择");
             next.homeGroup=group;
             HarborVpn.cancelCheck();
-            if(next.residential)HarborVpn.save(this,next);
+            if(next.residential||HarborVpn.connected)HarborVpn.save(this,next);
             else Vault.save(this,next);
             return next;
         },next->p=next);
     }
     void selectNode(String group,String key){
+        if(p.residential&&!concrete(group,key)){error="住宅开启时需要具体代理节点";render();return;}
         task(()->{
             Profile fresh=Vault.load(this);
             Profile.require(fresh.id.equals(p.id),"订阅已变更，请重新选择");
             HarborVpn.select(this,fresh,group,key);
             return fresh;
         },x->p=x);
+    }
+    void autoGroup(){
+        if(!resumed||busy||page!=0||p==null||!RouteMonitor.enabled(this,RouteMonitor.AUTO))return;
+        String group=p.homeGroup;
+        if(group.isEmpty()||HarborVpn.locked||HarborVpn.busy||
+            (!HarborVpn.connected&&(p.providers||p.preview.getOrDefault(group,Collections.emptyList()).isEmpty())))return;
+        String key=p.id+":"+p.refreshed+":"+HarborVpn.connected+":"+group;
+        long now=SystemClock.elapsedRealtime();
+        if(!key.equals(autoKey)){autoKey=key;nextAuto=0;}
+        if(HarborVpn.testing.isEmpty()&&now>=nextAuto){
+            Map<String,Integer> values=HarborVpn.results.getOrDefault(group,Collections.emptyMap());
+            boolean stale=values.isEmpty();
+            for(String name:values.keySet())if(HarborVpn.cached(group,name)==0){stale=true;break;}
+            nextAuto=now+60000;
+            if(stale)HarborVpn.checkGroup(this,p,group,true);
+        }
+        root.postDelayed(autoTick,Math.max(1000,nextAuto-now));
+    }
+    boolean concrete(String group,String name){
+        return !name.isEmpty()&&!name.startsWith(Profile.TAG)&&manual(group)&&!Profile.bypass(name)&&
+            !p.preview.containsKey(name)&&!HarborVpn.groups.containsKey(name);
+    }
+    int colorFor(int ms){
+        switch(Watch.band(ms)){
+            case 1:return GREEN;
+            case 2:return dark?0xffffdf70:0xff846400;
+            case 3:return dark?0xffffac67:0xffaf4e00;
+            case 4:return RED;
+            default:return ms==0?MUTED:RED;
+        }
+    }
+    String latency(int ms){return ms>0?ms+" ms":ms==HarborVpn.TIMEOUT?"超时":ms<0?"失败":"未测速";}
+    void frequent(LinearLayout box,String key){
+        List<String> names=new ArrayList<>();
+        JSONObject group=HarborVpn.groups.get(key);
+        JSONArray live=group==null?null:group.optJSONArray("proxies");
+        if(HarborVpn.connected&&live!=null){
+            for(int i=0;i<live.length();i++){
+                JSONObject n=live.optJSONObject(i);
+                if(n!=null)names.add(n.optString("name"));
+            }
+        }else names.addAll(p.preview.getOrDefault(key,Collections.emptyList()));
+        names.removeIf(name->name.startsWith(Profile.TAG)||!concrete(key,name));
+        if(names.isEmpty())return;
+        String now=currentNode(key);
+        names.sort(Comparator.comparingInt(name->now.equals(name)?0:p.favorites.contains(name)?1:2));
+        HorizontalScrollView h=new HorizontalScrollView(this);h.setHorizontalScrollBarEnabled(false);
+        LinearLayout strip=row();h.addView(strip);add(box,h,4);
+        for(String name:names.subList(0,Math.min(names.size(),8))){
+            boolean current=now.equals(name);
+            int ms=HarborVpn.cached(key,name);
+            LinearLayout chip=col();
+            TextView title=text((current?"✓  ":"")+(p.favorites.contains(name)?"★ ":"")+name,13,current?Color.WHITE:INK,true);
+            title.setMaxWidth(dp(152));title.setSingleLine();title.setEllipsize(TextUtils.TruncateAt.END);
+            add(chip,title,0);add(chip,text(latency(ms),12,current?0xffe2edff:colorFor(ms),true),3);
+            action(chip,bg(current?SELECT:PALE,12),v->{if(!current&&!busy&&!HarborVpn.busy)selectNode(key,name);});
+            chip.setSelected(current);pad(chip,12,9);chip.setMinimumHeight(dp(48));
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(WRAP,WRAP);
+            if(strip.getChildCount()>0)lp.setMarginStart(dp(8));strip.addView(chip,lp);
+        }
+    }
+    void favorite(String name){
+        String id=p.id;
+        boolean want=!p.favorites.contains(name);
+        task(()->{
+            Profile latest=Vault.load(this);
+            Subscription sub=latest.get(id);
+            if(want)sub.favorites.add(name);else sub.favorites.remove(name);
+            Vault.save(this,latest);return latest;
+        },next->{p=next;if(refreshNodes!=null)refreshNodes.run();});
+    }
+    void runMonitor(Consumer<RouteMonitor> run){
+        RouteMonitor m=RouteMonitor.active;
+        if(m!=null)HarborVpn.work.execute(()->{if(m==RouteMonitor.active)run.accept(m);});
+    }
+    void pathCards(RouteMonitor m){
+        LinearLayout bar=row();add(content,bar,12);
+        for(int k=0;k<2;k++){
+            boolean front=k==0;
+            int value=front?m.frontMs:m.homeMs;
+            boolean off=!front&&!p.residential;
+            LinearLayout cell=col();
+            add(cell,text(front?"前置节点":"住宅全程",13,MUTED,true),0);
+            add(cell,text(off?"未启用":m.measuring?"测速中…":latency(value),17,
+                off||m.measuring?MUTED:colorFor(value),true),5);
+            action(cell,bg(WHITE,16),v->runMonitor(x->x.speed(true)));
+            cell.setContentDescription((front?"前置节点":"住宅全程")+" "+(off?"未启用":latency(value))+(m.measuring?"，取消测速":"，重新测速"));
+            pad(cell,CARD_INSET,12);grow(bar,cell,k*10);
+        }
+    }
+    void consent(boolean yes){
+        RouteMonitor.prefs(this).edit().putBoolean("notice",yes).putBoolean(RouteMonitor.IP,yes).apply();
+        toggleVPN();
+    }
+    String location(RouteMonitor.Location loc){
+        return loc==null?"暂无结果":(loc.country.isEmpty()?"":loc.country+"  ")+(reveal?loc.ip:"•••.•••.•••.•••");
+    }
+    void ipCard(RouteMonitor m){
+        LinearLayout box=card();
+        RouteMonitor.Location a=m.before,b=m.after;
+        String state=m.checkingIp?"查询中…":a==null||b==null?"按当前规则查询":a.ip.equals(b.ip)?"出口未变化":"出口已变化";
+        add(box,entry("出口 IP",state,mapOpen?"收起  ▴":"地图  ▾",()->{mapOpen=!mapOpen;reveal=false;render();}),0);
+        if(!mapOpen)return;
+        Beacon.Atlas atlas=new Beacon.Atlas(this,a,b,dark);
+        box.addView(atlas,MATCH,dp(152));
+        add(box,text("●  之前   "+location(a),14,BLUE,true),12);
+        add(box,text("●  当前   "+location(b),14,GREEN,true),8);
+        add(box,label("IPinfo 近似位置，可能与实际位置不同。"),8);
+        LinearLayout actions=row();
+        grow(actions,button(reveal?"遮挡 IP":"显示 IP",false,()->{reveal=!reveal;revealedAddress=reveal?m.after:null;render();}),0);
+        grow(actions,button("重新查询",false,()->runMonitor(RouteMonitor::queryAfter)),8);add(box,actions,12);
+    }
+    void toggle(LinearLayout box,String title,String key,boolean allowed){
+        LinearLayout r=row();
+        grow(r,text(title,15,allowed?INK:MUTED,true),0);
+        Switch sw=new Switch(this);sw.setContentDescription(title);sw.setMinHeight(dp(52));
+        sw.setChecked(RouteMonitor.enabled(this,key)&&allowed);sw.setEnabled(allowed&&!busy&&!HarborVpn.busy);
+        sw.setOnClickListener(v->{
+            boolean yes=sw.isChecked();
+            SharedPreferences.Editor e=RouteMonitor.prefs(this).edit().putBoolean(key,yes);
+            if(key.equals(RouteMonitor.IP)){e.putBoolean("notice",yes);reveal=false;}
+            if(key.equals(RouteMonitor.SWITCH)&&!yes)e.putBoolean(RouteMonitor.CROSS,false);
+            e.apply();
+            if(key.equals(RouteMonitor.AUTO)){
+                nextAuto=0;
+                if(!yes)HarborVpn.work.execute(()->{HarborVpn.cancelCheck();runOnUiThread(this::render);});
+            }
+            runMonitor(m->m.settings(key));render();
+        });
+        r.addView(sw);add(box,r,0);
+    }
+    void tools(){
+        LinearLayout box=card();
+        heading(box,"连接偏好","");
+        toggle(box,"自动测速",RouteMonitor.AUTO,true);
+        toggle(box,"自动对比出口 IP",RouteMonitor.IP,true);
+        add(box,label("IPinfo 可见你的公网 IP。连接前使用原网络，连接后按当前规则查询。"),0);
+        toggle(box,"自动切换节点",RouteMonitor.SWITCH,true);
+        toggle(box,"允许跨订阅切换",RouteMonitor.CROSS,RouteMonitor.enabled(this,RouteMonitor.SWITCH));
+        add(box,label("每 30 秒检查前置。当前订阅连续两轮无可用节点才检查备用订阅，切换后冷却 2 分钟。"),2);
+        LinearLayout diag=card();
+        RouteMonitor m=RouteMonitor.active;
+        heading(diag,"线路诊断","通过当前规则发起请求。HEAD 403 不代表浏览器无法访问。");
+        if(m==null||!HarborVpn.connected||HarborVpn.locked)add(diag,label("请先连接可用线路。"),10);
+        else{
+            if(m.diagnosing)add(diag,button("停止诊断",false,()->runMonitor(x->x.diagnose(null))),12);
+            else{
+                LinearLayout actions=row();
+                grow(actions,button("单站测试",false,this::singleProbe),0);
+                grow(actions,button("六站排查",true,()->runMonitor(x->x.diagnose(null))),8);
+                add(diag,actions,12);
+            }
+            if(!m.report.isEmpty())add(diag,text(m.report,13,INK,false),12);
+        }
+        LinearLayout logs=card();
+        add(logs,entry("本地日志","最多 64 KiB · 仅手动导出","查看  ›",this::logs),0);
+    }
+    void singleProbe(){
+        Sheet d=new Sheet("单站测试",true);
+        EditText address=d.input("HTTP(S) 或 WebSocket","https://example.com/","",false);
+        d.formLabel(label("请勿输入账号、密钥或订阅地址。"));
+        d.show("开始测试",()->{
+            String url=value(address);
+            if(url.isEmpty()){d.warn("请输入完整网址");return;}
+            d.dialog.dismiss();runMonitor(x->x.diagnose(url));
+        },390);
+    }
+    void logs(){
+        Sheet d=new Sheet("本地日志");
+        LinearLayout wrap=col();pad(wrap,FIELD_INSET,0);add(d.body,wrap,0);
+        add(wrap,label("分享前请检查域名、节点和网络信息。"),0);
+        add(wrap,button("清空日志",false,()->{Journal.clear(this);d.dialog.dismiss();}),8);
+        String lines=Journal.read(this);
+        add(wrap,text(lines.isEmpty()?"暂无记录":lines,12,INK,false),12);
+        d.show("导出日志",()->{
+            d.dialog.dismiss();
+            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"RelayHarbor.log.txt"),EXPORT);
+        },640);
     }
     void chooseGroup(String group){
         Sheet d=new Sheet(manual(group)?"切换节点":"节点延迟");
@@ -848,7 +1079,21 @@ public final class MainActivity extends Activity {
         TextView test=button("测速",false,()->HarborVpn.checkGroup(this,p,group));
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(WRAP,WRAP);
         lp.setMarginStart(dp(8));tools.setPaddingRelative(0,0,dp(FIELD_INSET),0);tools.addView(test,lp);add(d.base,tools,12);
-        TextView hint=text("",13,MUTED,false);pad(hint,FIELD_INSET,0);add(d.base,hint,12);
+        int[] order={0};
+        LinearLayout filters=col();pad(filters,FIELD_INSET,0);add(d.base,filters,10);
+        Runnable drawOrder=new Runnable(){
+            public void run(){
+                filters.removeAllViews();
+                add(filters,segments(new String[]{"原序","延迟","收藏"},order[0],idx->{
+                    order[0]=idx;run();if(refreshNodes!=null)refreshNodes.run();
+                }),0);
+            }
+        };
+        drawOrder.run();
+        LinearLayout options=row();pad(options,FIELD_INSET,0);
+        TextView hint=text("",12,MUTED,false);grow(options,hint,0);
+        CheckBox hide=new CheckBox(this);hide.setText("隐藏失败");hide.setTextSize(13);hide.setTextColor(INK);
+        hide.setMinHeight(dp(48));options.addView(hide);add(d.base,options,0);
         ListView list=new ListView(this);list.setDividerHeight(0);
         d.base.addView(list,new LinearLayout.LayoutParams(MATCH,0,1));
         List<JSONObject> shown=new ArrayList<>();
@@ -861,15 +1106,20 @@ public final class MainActivity extends Activity {
                 String name=node.optString("name");
                 boolean selected=name.equals(currentNode(group));
                 LinearLayout r=row(),info=col();
-                add(info,text(name,15,selected?BLUE:INK,true),0);
+                add(info,text((selected?"✓  ":"")+name,15,selected?Color.WHITE:INK,true),0);
                 String type=node.optString("type","订阅节点");
-                add(info,text((selected?"已选  ·  ":"")+type,12,selected?BLUE:MUTED,false),4);
+                add(info,text((selected?"已选  ·  ":"")+type,12,selected?0xffdbebff:MUTED,false),4);
                 grow(r,info,0);
                 int ms=delay(group,node);
-                int color=ms>0?(ms<250?GREEN:0xff995600):MUTED;
+                int color=selected?Color.WHITE:colorFor(ms);
                 TextView tag=text(timing(group,node),13,color,true);
                 tag.setMaxWidth(dp(96));tag.setPaddingRelative(dp(8),0,0,0);r.addView(tag);
-                r.setBackground(bg(selected?PALE:WHITE,12));pad(r,FIELD_INSET,12);
+                boolean saved=p.favorites.contains(name);
+                TextView star=text(saved?"★":"☆",23,selected?Color.WHITE:saved?BLUE:MUTED,true);
+                star.setGravity(Gravity.CENTER);star.setContentDescription((saved?"取消收藏 ":"收藏 ")+name);
+                star.setOnClickListener(v->favorite(name));star.setFocusable(false);
+                r.addView(star,dp(48),dp(48));
+                r.setBackground(bg(selected?SELECT:WHITE,12));pad(r,FIELD_INSET,8);
                 return r;
             }
         };
@@ -896,9 +1146,9 @@ public final class MainActivity extends Activity {
                     if(normalize(name).contains(query))shown.add(new JSONObject(Collections.singletonMap("name",name)));
                 }
             }
-            boolean measured=HarborVpn.measured.contains(group);
-            if(measured)shown.sort(Comparator.comparingInt(n->{int ms=delay(group,n);return ms>0?ms:Integer.MAX_VALUE;}));
-            String message=measured?"按延迟从低到高排列":"点击测速，检测本组节点延迟";
+            shown.removeIf(n->hide.isChecked()&&delay(group,n)<0||order[0]==2&&!p.favorites.contains(n.optString("name")));
+            if(order[0]==1)shown.sort(Comparator.comparingInt(n->{int ms=delay(group,n);return ms>0?ms:Integer.MAX_VALUE;}));
+            String message=shown.size()+" 个节点";
             if(!HarborVpn.connected&&p.providers)message="含提供器的订阅请连接后测速";
             else if(group.equals(HarborVpn.testing))message="正在检测本组节点延迟…";
             else if(!HarborVpn.issue.isEmpty())message=HarborVpn.issue;
@@ -907,7 +1157,7 @@ public final class MainActivity extends Activity {
             if(query.isEmpty())visibleNodeCount=shown.size();
             adapter.notifyDataSetChanged();
         };
-        refreshNodes=refresh;
+        refreshNodes=refresh;hide.setOnCheckedChangeListener((v,b)->refresh.run());
         d.dialog.setOnDismissListener(dialog->{if(refreshNodes==refresh)refreshNodes=null;});
         search.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence s,int a,int b,int c){}
@@ -935,7 +1185,7 @@ public final class MainActivity extends Activity {
             public long getItemId(int idx){return idx;}
             public View getView(int idx,View old,ViewGroup parent){
                 Item i=shown.get(idx);
-                LinearLayout r=entry(i.title,i.sub,i.key.equals(selected)?"已选":"›",()->{d.dialog.dismiss();pick.accept(i);});
+                LinearLayout r=entry(i.title,i.sub,i.key.equals(selected)?"✓ 已选":"›",()->{d.dialog.dismiss();pick.accept(i);});
                 pad(r,FIELD_INSET,12);r.setFocusable(false);return r;
             }
         };
@@ -988,11 +1238,11 @@ public final class MainActivity extends Activity {
         Sheet d=new Sheet("联网策略");
         heading(d.body,name,pkg);
         String active=p.policies.get(pkg);
-        add(d.body,entry("仅住宅 IP","住宅关闭或前置异常时阻断，可能影响共享 UID 的应用。","only".equals(active)?"已选":"›",()->{
+        add(d.body,entry("仅住宅 IP","住宅关闭或前置异常时阻断，可能影响共享 UID 的应用。","only".equals(active)?"✓ 已选":"›",()->{
             d.dialog.dismiss();change(x->x.policies.put(pkg,"only"));
         }),12);
         line(d.body);
-        add(d.body,entry("原 Clash 规则","即使全局开启，也按原订阅分流。","original".equals(active)?"已选":"›",()->{
+        add(d.body,entry("原 Clash 规则","即使全局开启，也按原订阅分流。","original".equals(active)?"✓ 已选":"›",()->{
             d.dialog.dismiss();change(x->x.policies.put(pkg,"original"));
         }),0);
         if(active!=null)d.show("移除独立设置",()->{d.dialog.dismiss();change(x->x.policies.remove(pkg));},420);

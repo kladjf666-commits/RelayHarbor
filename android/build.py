@@ -96,16 +96,17 @@ def main():
             "-cp",os.pathsep.join(map(str,[platform,jar])),"-d",classes,*sources)
         run(java.with_name("jar"+EXT),"cf",t/"app.jar","-C",classes,".")
         run(javac,"-encoding","UTF-8","-cp",os.pathsep.join(map(str,[jar,classes])),
-            "-d",classes,HERE/"test/PolicyTest.java",HERE/"test/ImportTest.java")
+            "-d",classes,HERE/"test/PolicyTest.java",HERE/"test/ImportTest.java",HERE/"test/WatchTest.java")
         run(java,"-ea","-cp",os.pathsep.join(map(str,[jar,classes])),"io.relayharbor.app.PolicyTest")
         run(java,"-ea","-cp",os.pathsep.join(map(str,[jar,classes])),"io.relayharbor.app.ImportTest")
+        run(java,"-ea","-cp",os.pathsep.join(map(str,[jar,classes])),"io.relayharbor.app.WatchTest")
         run(java,"-cp",tools/"lib/d8.jar","com.android.tools.r8.D8","--min-api","29","--lib",platform,
             "--output",t,t/"app.jar",jar)
         if opt.test_apks:
             build_fixture("probe","Probe.java","Probe.xml",t,tools,platform,jar,classes,java,javac,keystore)
             build_fixture("check","DeviceTest.java","AndroidManifest.xml",t,tools,platform,jar,classes,java,javac,keystore)
         for abi, source in deps.items():
-            apk=OUT/f"RelayHarbor-0.3.3-{abi}.apk"
+            apk=OUT/f"RelayHarbor-1.0-{abi}.apk"
             shutil.copyfile(t/"base.apk",t/"raw.apk")
             with zipfile.ZipFile(source) as src,zipfile.ZipFile(t/"raw.apk","a",zipfile.ZIP_DEFLATED) as z:
                 for item in t.glob("classes*.dex"):

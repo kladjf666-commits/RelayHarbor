@@ -19,5 +19,7 @@ python android/build.py --abi arm64-v8a
 
 测试订阅中 TestFront 和 TestBackup 使用本地 204 响应，TestOffline 指向未监听的 39198 端口。连接后点击测速，应显示两个延迟值和一个「失败」。在节点列表与住宅设置弹窗中分别验证系统截图。
 
+构建会同时执行 ImportTest 和 WatchTest，分别验证导入与命名、自动切换时序和本地 HTTP/WS 探测。网络测试不依赖公网。
 
-使用 `python android/build.py --abi all --test-apks` 可额外构建独立的 probe.apk 和 check.apk，仅用于专用模拟器。测试操作、实测结果和未覆盖范围见 [0.3.0 验收记录](docs/validation-0.3.0.md)。
+
+使用 `python android/build.py --abi all --test-apks` 可额外构建独立的 probe.apk 和 check.apk，仅用于专用模拟器。测试操作、实测结果和未覆盖范围见 [1.0 验收记录](docs/validation-1.0.md) · [0.4.0 验收记录](docs/validation-0.4.0.md)和[早期环境准备](docs/validation-0.3.0.md)。

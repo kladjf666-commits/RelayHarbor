@@ -33,7 +33,7 @@ final class Vault {
     private static JSONObject encode(Subscription p)throws Exception{
         return new JSONObject().put("id",p.id).put("name",p.name).put("manualName",p.manualName).put("choices",new JSONObject(p.choices))
             .put("source",p.yaml).put("url",p.url).put("label",p.label).put("homeGroup",p.homeGroup)
-            .put("document",p.document).put("refreshed",p.refreshed)
+            .put("favorites",new JSONArray(p.favorites)).put("document",p.document).put("refreshed",p.refreshed)
             .put("up",p.usage.up).put("down",p.usage.down).put("total",p.usage.total).put("expires",p.usage.expires);
     }
     private static void decode(JSONObject d,Subscription p)throws Exception{
@@ -46,6 +46,8 @@ final class Vault {
         p.usage=new Usage(d.optLong("up",-1),d.optLong("down",-1),d.optLong("total",-1),d.optLong("expires",-1));
         // The legacy front override could disagree with the home selector. Never migrate it.
         p.homeGroup=d.optString("homeGroup","");
+        JSONArray favorites=d.optJSONArray("favorites");
+        for(int i=0;favorites!=null&&i<favorites.length();i++)p.favorites.add(favorites.getString(i));
         readMap(d.getJSONObject("choices"),p.choices);
         Profile.require(p.id.isEmpty()?p.yaml.isEmpty():p.id.matches("original|[a-f0-9-]{36}"),"订阅标识无效");
     }

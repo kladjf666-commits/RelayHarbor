@@ -11,12 +11,14 @@ class Subscription {
         if(!manualName&&!candidate.isEmpty())name=candidate;
     }
     Usage usage=Usage.parse(null);
+    final Set<String> favorites=new LinkedHashSet<>();
     final Map<String,String> choices=new LinkedHashMap<>();
 
     void copyFrom(Subscription other){
         if(other==this)return;
         manualName=other.manualName;id=other.id;name=other.name;yaml=other.yaml;url=other.url;label=other.label;
         document=other.document;homeGroup=other.homeGroup;refreshed=other.refreshed;usage=other.usage;
+        favorites.clear();favorites.addAll(other.favorites);
         choices.clear();choices.putAll(other.choices);
     }
     String title(){
