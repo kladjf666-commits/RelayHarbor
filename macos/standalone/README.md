@@ -1,6 +1,6 @@
-# 独立 Mac 客户端 Mac1.0
+# 独立 Mac 客户端 Mac1.0.1
 
-[正式版发布构建](../BUILD.md)使用 `--release`，包含 TUN、住宅、应用分流和[更新检测](app_updates.py)。[发布验收](../docs/validation-1.0.md)列出测试范围。下方未加参数的命令仅构建普通开发包。开发交接见 [接手文档](../HANDOFF.md)，用户操作见 [Mac 使用指南](../README.md)。打包脚本只使用本机文件，产物采用本地临时签名。未做 Developer ID 签名、公证或 Intel 实机验证。
+[正式版发布构建](../BUILD.md)使用 `--release`，包含 TUN、住宅、应用分流和[更新检测](app_updates.py)。[发布验收](../docs/validation-1.0.1.md)列出测试范围。下方未加参数的命令仅构建普通开发包。开发交接见 [接手文档](../HANDOFF.md)，用户操作见 [Mac 使用指南](../README.md)。打包脚本只使用本机文件，产物采用本地临时签名。未做 Developer ID 签名、公证或 Intel 实机验证。
 
 ## 从仓库根目录构建
 

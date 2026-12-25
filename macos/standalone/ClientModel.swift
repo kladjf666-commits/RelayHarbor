@@ -310,6 +310,7 @@ struct ClientState: Decodable {
 }
 
 private struct Reply: Decodable {
+    let networkHelper: String?
     let id: Int?
     let state: ClientState?
     let error: String?
@@ -483,6 +484,20 @@ final class ClientModel: ObservableObject {
                 busy = false
                 request = nil
                 connecting = false
+                continue
+            }
+            if let token = reply.networkHelper {
+                guard connecting, !closing, !cancelling, process.isRunning else { continue }
+                let pid = process.processIdentifier
+                let id = request
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    if !requestNetworkHelper(token, backend: pid) {
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self, self.request == id else { return }
+                            self.cancel()
+                        }
+                    }
+                }
                 continue
             }
             if let updated = reply.state {

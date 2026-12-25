@@ -1271,7 +1271,7 @@ class Standalone(unittest.TestCase):
         src = Path(__file__).resolve().parent
         (self.base / 'atlas-geography.json').write_bytes((RESOURCES / 'atlas-geography.json').read_bytes())
         binary = self.base / 'test-atlas'
-        sources = [src / (name + '.swift') for name in ('Theme', 'ClientModel', 'AtlasMap', 'test_atlas')]
+        sources = [src / (name + '.swift') for name in ('Theme', 'HelperChannel', 'ClientModel', 'AtlasMap', 'test_atlas')]
         subprocess.run(['xcrun', 'swiftc', *sources, '-o', binary], check=True)
         subprocess.run([binary], check=True, timeout=15)
 
