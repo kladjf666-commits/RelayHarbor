@@ -46,7 +46,7 @@ import xray_home
 import migration
 import recovery
 
-DEFAULT_VERSION = '1.1.1'
+DEFAULT_VERSION = '1.2.1'
 
 
 def _package_version():
@@ -2061,8 +2061,11 @@ class StandaloneSession:
                 or settings.get('allow-lan') is not False):
             raise Problem('内核配置回读不一致，未确认连接。')
         tun = settings.get('tun')
-        if isinstance(tun, dict) and tun.get('enable'):
-            raise Problem('内核回读显示 TUN 已启用，已拒绝此连接。')
+        expected = getattr(host, 'tun_policy', None)
+        if isinstance(expected, dict) and expected:
+            core_api.CoreAPI.verify_tun(settings, expected)
+        elif isinstance(tun, dict) and tun.get('enable'):
+            raise Problem('内核意外启用了 TUN，已拒绝此连接。')
         if not isinstance(result.groups, dict):
             raise Problem('内核策略组回读缺失，未确认连接。')
         groups = api.groups()
@@ -2705,7 +2708,7 @@ class StandaloneSession:
         except Exception as exc:
             self._diag.log.emit('tun.failure', error=self._describe_error(exc), ms=diagnostics.elapsed(started))
             raise
-        self._diag.log.emit('tun.ready', ms=diagnostics.elapsed(started), pid=self.host.pid)
+        self._diag.log.emit('tun.ready', ms=diagnostics.elapsed(started), pid=self.host.pid, native=True)
 
     def _stop_tun_locked(self):
         bridge, self._tun = self._tun, None
@@ -2724,7 +2727,7 @@ class StandaloneSession:
 
     def _prepare_tun(self, original=None):
         if self.residential_config.get('apps') or self._firefox_record():
-            raise Problem('TUN 暂时无法识别原始应用，已阻止绕过应用策略。请使用本机端口或系统代理。')
+            raise Problem('TUN 应用分流尚未完成验证。请先关闭应用策略和 Firefox 独立绑定。')
         snapshot = system_proxy.normalize_snapshot(original if original is not None
                                                    else self.proxy_ctl.query())
         flags = snapshot['flags']['value'] or 0
@@ -2748,6 +2751,46 @@ class StandaloneSession:
             return False
         self.notice = '已切换为手动代理。'
         return True
+
+    def _promote_tun_locked(self, original):
+        # Windows cannot elevate an already-running PID. Request UAC before
+        # releasing the user's current connection. Never run two forwarding cores.
+        previous = self.host
+        port = previous.port
+        try:
+            launcher = tun_bridge.Supervisor()
+        except Exception as exc:
+            return self._error_result(self._describe_error(exc))
+        try:
+            if not previous.running:
+                self._check_core()
+                return self.state()
+            disconnected = self.disconnect()
+            if disconnected['error'] or disconnected['connected'] or previous.running:
+                return disconnected
+            if original is not None and (self._proxy_external or
+                    not system_proxy.same_exact(original, self.proxy_ctl.query())):
+                return self._error_result('系统代理被外部修改，已停止切换。')
+            result = self.connect(port, 'tun', _launcher=launcher)
+            if result.get('tunActive'):
+                return result
+            message = result.get('error') or '无法启用 TUN。'
+        except Exception as exc:
+            message = self._describe_error(exc)
+        finally:
+            if getattr(self.host, 'tun_launcher', None) is not launcher:
+                launcher.close()
+        if self.connected or self._recovery_required or self._proxy_repair_required:
+            return self._error_result(message)
+        restored = self.connect(port, 'local')
+        if not restored.get('connected'):
+            return self._error_result(message + ' 原连接未能恢复。')
+        if original is not None:
+            pending = dict(port=self.host.port, pid=self.host.pid,
+                           instance_id=self.host.instance_id, original=original)
+            self._request_system_proxy_locked(pending, switching=True)
+        restored_mode = '系统代理' if self._proxy_applied else '手动代理'
+        return self._error_result(message + ' 当前使用' + restored_mode + '。')
 
     def switch_takeover(self, takeover, *, apply_if_idle=False):
         with self._lock:
@@ -2784,6 +2827,8 @@ class StandaloneSession:
                     return self._error_result('此版本缺少 TUN 组件。')
                 try:
                     bridge = self._prepare_tun(original)
+                    if isinstance(self.host, core_host.CoreHost) and not getattr(self.host, 'tun_launcher', None):
+                        return self._promote_tun_locked(original)
                 except Exception as exc:
                     return self._error_result(self._describe_error(exc))
             if original is not None:
@@ -2814,14 +2859,14 @@ class StandaloneSession:
                 self.notice = ''
             return self.state()
 
-    def connect(self, port=None, takeover='local', *, apply_if_idle=False):
+    def connect(self, port=None, takeover='local', *, apply_if_idle=False, _launcher=None):
         with self._lock:
             self._check_core()
             if self._recovery_blocked():
                 return self.state()
             if takeover == 'tun' and (self.connected or not tun_bridge.available()):
                 self.error = ('请先断开当前连接再启用 TUN。' if self.connected
-                              else '此版本缺少 TUN 组件，请使用完整的 Windows 1.1.1 安装包。')
+                              else '此版本缺少 TUN 组件，请使用完整的 Windows 1.2.1 安装包。')
                 return self.state()
             if takeover not in ('local', 'system', 'tun'):
                 self.error = '接管方式无效。'
@@ -2917,11 +2962,16 @@ class StandaloneSession:
                 self.status = 'error'
                 return self.state()
             try:
+                setup_started = time.monotonic()
                 bridge = self._prepare_tun() if takeover == 'tun' else None
                 host = self._new_host(requested_port)
                 if bridge is not None:
                     host.tun_uplink = bridge.interface
+                    if isinstance(host, core_host.CoreHost):
+                        host.tun_launcher = _launcher or tun_bridge.Supervisor()
+                core_started = time.monotonic()
                 host.start()
+                policy_started = time.monotonic()
                 if not self._journal_write('applying', 'connect', host=host):
                     raise Problem('无法记录事务恢复状态，未连接。')
                 if self.api_factory is not None:
@@ -2966,6 +3016,11 @@ class StandaloneSession:
                     self._fail_closed('无法保存事务恢复记录，已安全断开。')
                     return self.state()
                 self._proxy_pending = None
+                self._watch.seal_opening()
+                takeover_started = time.monotonic()
+                self._diag.log.emit('connect.prepared', setup_ms=round(1000*(core_started-setup_started)),
+                                    core_ms=round(1000*(policy_started-core_started)),
+                                    policy_ms=round(1000*(takeover_started-policy_started)))
                 if bridge is not None:
                     self._start_tun_locked(bridge)
                     self.notice = 'TUN 已连接，系统代理设置保持不变。'
@@ -2978,12 +3033,15 @@ class StandaloneSession:
                         self._proxy_status = 'idle'
                         self._proxy_message = ''
                         self._proxy_error = ''
+                self._diag.log.emit('connect.takeover', takeover=takeover, ms=diagnostics.elapsed(takeover_started))
                 return self.state()
             except Exception as exc:
                 cleanup = self._stop_tun_locked()
                 if host is not None:
                     try:
                         host.stop()
+                        if getattr(host, 'tun_launcher', None) is not None:
+                            host.tun_launcher.close()
                     except Exception:
                         pass
                 self.host = None
@@ -4506,7 +4564,11 @@ class StandaloneSession:
             self._diag.log.emit('action.start', action=action)
         try:
             before = self._watch.before(self, action)
-            result = self._dispatch(cmd)
+            try:
+                result = self._dispatch(cmd)
+            finally:
+                if action == 'connect':
+                    self._watch.seal_opening()
             result = self._watch.after(self, action, before, result)
             if action == 'read' and self._watch.nodes:
                 proposal = self._watch.tick(self)
@@ -4639,6 +4701,7 @@ class StandaloneSession:
                 except Exception:
                     pass
             self._watch.reset()
+            self._watch.cancel_opening()
             self._diag.cancel()
             self._diag.log.emit('session.close', proxy=self._proxy_status, pending=self._proxy_needs_restore)
             self._closed = True

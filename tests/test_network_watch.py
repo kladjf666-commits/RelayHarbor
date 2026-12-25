@@ -1,4 +1,5 @@
 """Offline health and IP checks. No network, user registry, or system proxy."""
+import threading
 from unittest.mock import patch
 import test_t09 as base
 import network_watch as watch
@@ -129,7 +130,7 @@ class WatchTests(base.T09Fixture):
         s = self.prepared()
         s.select('手动组','A')
         calls = []
-        def baseline():
+        def baseline(sealed):
             calls.append('before')
             return dict(status='ok',address='192.0.2.1')
         def probe(*args,**kwargs):
@@ -151,6 +152,79 @@ class WatchTests(base.T09Fixture):
             self.assertIsNone(result['watch']['origin'])
             self.assertEqual(len(calls),4)
 
+
+    def test_connect_returns_while_opening_ip_pending(self):
+        s = self.prepared()
+        release = threading.Event()
+        def slow(sealed):
+            release.wait(5)
+            return dict(status='ok', address='192.0.2.1')
+        with patch.object(watch, 'baseline', slow), patch.object(s._dashboard, 'start'):
+            try:
+                result = s.handle(dict(action='connect',port=0,watch={'ip':True}))
+                task = s._watch.opening
+                self.assertTrue(result['connected'], result['error'])
+                self.assertEqual(result['watch']['origin']['status'], 'pending')
+                self.assertTrue(task.sealed.is_set())
+                self.assertFalse(task.done.is_set())
+            finally:
+                release.set()
+            self.assertTrue(task.done.wait(2))
+            after = s.handle(dict(action='read'))
+            self.assertEqual(after['watch']['origin']['address'], '192.0.2.1')
+            self.assertEqual(after['watch']['origin'], after['watch']['previous'])
+            self.assertEqual(result['watch']['origin']['status'], 'pending')
+
+    def test_opening_probe_never_replaces_newer_route(self):
+        s = self.prepared()
+        s.select('手动组','A')
+        release = threading.Event()
+        def slow(sealed):
+            release.wait(5)
+            return dict(status='ok', address='192.0.2.1')
+        with patch.object(watch, 'baseline', slow), patch.object(s._dashboard, 'start'), \
+                patch.object(watch.dashboard_probe, 'probe', return_value=dict(status='ok', address='192.0.2.2')):
+            try:
+                s.handle(dict(action='connect',port=0,watch={'ip':True}))
+                task = s._watch.opening
+                s.handle(dict(action='select',group='手动组',node='B'))
+            finally:
+                release.set()
+            self.assertTrue(task.done.wait(2))
+            after = s.handle(dict(action='read'))
+            self.assertEqual(after['watch']['origin']['address'], '192.0.2.1')
+            self.assertEqual(after['watch']['previous']['address'], '192.0.2.2')
+
+    def test_disconnect_or_disable_drops_opening_result(self):
+        for command in (dict(action='disconnect'),dict(action='read', watch={'ip':False})):
+            s = self.prepared()
+            release = threading.Event()
+            def slow(sealed):
+                release.wait(5)
+                return dict(status='ok', address='192.0.2.1')
+            with patch.object(watch, 'baseline', slow), patch.object(s._dashboard, 'start'):
+                try:
+                    s.handle(dict(action='connect',port=0,watch={'ip':True}))
+                    task = s._watch.opening
+                    s.handle(command)
+                    self.assertIsNone(s._watch.opening)
+                finally:
+                    release.set()
+                self.assertTrue(task.done.wait(2))
+                self.assertIsNone(s.handle(dict(action='read'))['watch']['origin'])
+                s.close()
+
+    def test_late_tls_handshake_sends_no_baseline_request(self):
+        sealed = threading.Event()
+        with patch.object(watch.https_trust, 'client_context'), \
+                patch.object(watch.http.client,'HTTPSConnection') as factory:
+            conn = factory.return_value
+            conn.connect.side_effect = sealed.set
+            with self.assertRaises(TimeoutError):
+                watch.baseline(sealed)
+            self.assertFalse(conn.auto_open)
+            conn.request.assert_not_called()
+            conn.close.assert_called_once()
 
     def test_loopback_backup_core(self):
         """Real Mihomo nodes, local 204 target, no upstream traffic."""

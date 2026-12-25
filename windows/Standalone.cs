@@ -22,9 +22,9 @@ using Forms=System.Windows.Forms;
 
 [assembly: AssemblyTitle("RelayHarbor")]
 [assembly: AssemblyProduct("RelayHarbor")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
-[assembly: AssemblyInformationalVersion("1.1.1")]
+[assembly: AssemblyVersion("1.2.1.0")]
+[assembly: AssemblyFileVersion("1.2.1.0")]
+[assembly: AssemblyInformationalVersion("1.2.1")]
 
 namespace RelayHarbor.Standalone {
  public sealed class StSource {
@@ -445,6 +445,7 @@ namespace RelayHarbor.Standalone {
         InitDashboard();
         InitSpeed();
         InitTheme();
+        InitUpdates();
         viewport.SizeChanged+=(s,e)=>{
             bool compact=viewport.ActualWidth<700;
             var panel=Get<Border>("GroupPanel");
@@ -1109,7 +1110,7 @@ namespace RelayHarbor.Standalone {
             :(state.status=="error"?"未连接 · 出错":"未连接");
         Get<TextBlock>("DiagConnection").Text=(expired?"状态待确认":connect)+
             (String.IsNullOrEmpty(lastRead)?"":" · 更新于 "+lastRead);
-        var packageVersion=String.IsNullOrEmpty(state.betaVersion)?"1.1.1":state.betaVersion;
+        var packageVersion=String.IsNullOrEmpty(state.betaVersion)?"1.2.1":state.betaVersion;
         Win.Title="RelayHarbor "+packageVersion;
         Get<TextBlock>("DiagCoreVersion").Text="内核："+(state.coreVersion??"未读取");
         Get<TextBlock>("DiagPort").Text=expired?"本机端口：无法确认":state.connected
@@ -1126,7 +1127,7 @@ namespace RelayHarbor.Standalone {
             else if(sp.status=="restored")takeover="系统代理已恢复原值";
             else if(sp.status=="failed")takeover="系统代理接管失败（原值已恢复）";
         }
-        if(state.tunActive)takeover="TUN · "+(state.tunPath??"虚拟网卡");
+        if(state.tunActive)takeover="单核 TUN · "+(state.tunPath??"虚拟网卡")+" · PID "+state.pid;
         Get<TextBlock>("DiagTakeover").Text="接管方式："+(expired?"无法确认":ProxyWarning()!=""?ProxyWarning():takeover);
         Get<TextBlock>("DiagMode").Text=RedactForDiagnostics("普通模式："+(String.IsNullOrEmpty(state.modeLabel)?(state.mode??"规则"):state.modeLabel)+
             (String.IsNullOrEmpty(state.front)?"":" · "+state.front));
@@ -1795,6 +1796,7 @@ namespace RelayHarbor.Standalone {
         UpdatePageNodes();
         UpdateDiagnostics();
         UpdateSettings();
+        UpdateSessionChanged();
         UpdateResidential();
         UpdateAppsPolicies();
         UpdateFirefoxInfo();
@@ -1876,6 +1878,7 @@ namespace RelayHarbor.Standalone {
                     }else if(unknown||(cleanup&&blocked)){
                         exitRequested=false;
                         explicitExit=false;
+                        CancelUpdateExit();
                         if(trayHidden||autoRefresh)RestoreWindow(true);
                     }else{
                         exitRequested=false;
@@ -2531,6 +2534,7 @@ namespace RelayHarbor.Standalone {
             var app=new Application();
             var ui=new StandaloneUi(StandaloneBridge.Run,true);
             if(args.Length==1&&args[0]=="--network-check")ui.ShowNetworkCheck=true;
+            else if(args.Length==2&&args[0]=="--updated")ui.ExpectUpdate(args[1]);
             else if(args.Length>0&&args[0]=="--subscriptions")ui.ShowPage("subscriptions");
             else if(args.Length>0)ui.OpenSource(args[0]);
             var stopListener=new bool[1];
@@ -2550,6 +2554,7 @@ namespace RelayHarbor.Standalone {
                 stopListener[0]=true;
                 try{restore.Set();}catch(Exception){}
                 StandaloneUi.Shutdown();
+                ui.FinishUpdate();
             }
     }
  }

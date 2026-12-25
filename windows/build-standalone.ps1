@@ -1,4 +1,4 @@
-param([switch]$Test, [ValidatePattern('^[A-Za-z0-9_-]+$')][string]$Variant, [string]$TestDirectory, [ValidateSet('1.1.1')][string]$Release = '1.1.1', [switch]$PackageOnly)
+param([switch]$Test, [ValidatePattern('^[A-Za-z0-9_-]+$')][string]$Variant, [string]$TestDirectory, [ValidateSet('1.2.1')][string]$Release = '1.2.1', [switch]$PackageOnly)
 $ErrorActionPreference = 'Stop'
 if ($PackageOnly -and $Test) { throw 'PackageOnly cannot be combined with -Test.' }
 $root = (Get-Item -LiteralPath "$PSScriptRoot\..").FullName
@@ -30,9 +30,13 @@ $common = @('/nologo','/optimize+','/utf8output','/codepage:65001',
     "/lib:$framework\WPF",'/r:PresentationCore.dll,PresentationFramework.dll,WindowsBase.dll',
     "/r:System.ServiceProcess.dll,System.Security.dll","$PSScriptRoot\TunStatus.cs","$PSScriptRoot\Speed.cs","$PSScriptRoot\Theme.cs",
     "/resource:$PSScriptRoot\Standalone.xaml,Standalone.xaml","/win32icon:$root\assets\RelayHarbor-Beacon.ico","/resource:$root\assets\RelayHarbor-Beacon.ico,RelayHarbor.ico",
+    "/resource:$PSScriptRoot\update-public.xml,update-public.xml","$PSScriptRoot\UpdateCore.cs","$PSScriptRoot\UpdateUi.cs",
     "/win32manifest:$PSScriptRoot\standalone.manifest","$PSScriptRoot\Standalone.cs","$PSScriptRoot\Dashboard.cs","$PSScriptRoot\Atlas.cs","$PSScriptRoot\WorldMap.cs","$PSScriptRoot\AppCatalog.cs")
 & $csc /target:winexe "/out:$out\RelayHarbor.exe" @common
 if ($LASTEXITCODE) { throw 'RelayHarbor compilation failed' }
+
+& $csc /nologo /optimize+ /utf8output /codepage:65001 /target:winexe /platform:x64 "/out:$out\Updater.exe" /r:System.IO.Compression.dll,System.Web.Extensions.dll,System.Windows.Forms.dll,Microsoft.CSharp.dll "/win32manifest:$PSScriptRoot\updater.manifest" "/resource:$PSScriptRoot\update-public.xml,update-public.xml" "$PSScriptRoot\UpdateCore.cs" "$PSScriptRoot\Updater.cs"
+if ($LASTEXITCODE) { throw 'Updater compilation failed.' }
 
 # Optional local WinGet catalog adapter; absence never blocks app search.
 try {

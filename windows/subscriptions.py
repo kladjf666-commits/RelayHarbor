@@ -174,6 +174,15 @@ def _stage_geo(host, model):
     for needed, name in ((model.needs_country, 'Country.mmdb'), (model.needs_sites, 'geosite.dat')):
         if not needed:
             continue
+        # Elevated Mihomo uses a private -d directory. Only the owner can
+        # confirm which pinned assets it successfully staged before launch.
+        launcher = getattr(host, 'tun_launcher', None)
+        if launcher is not None:
+            if name not in launcher.geo_files:
+                raise config_model.ConfigError(
+                    'TUN 内核缺少已校验的离线分流库 ' + name +
+                    '，请补齐 %LOCALAPPDATA%\\RelayHarbor\\geo 后重新连接。', code='geo_missing')
+            continue
         try:
             directory = getattr(host, 'directory', None)
             if not directory or not Path(directory).is_absolute():

@@ -14,6 +14,41 @@ import core_host
 _CONTROL_PATH = re.compile(r'/[^\x00-\x20]{1,4095}')
 
 
+def _controller_failure(method, path, response):
+    # Never echo full paths, query strings or Mihomo's raw configuration errors.
+    status = response.status
+    route = path.partition('?')[0]
+    operation = '控制接口请求'
+    if method == 'PUT' and route == '/configs':
+        operation = '加载内核配置'
+        if status == 400:
+            try:
+                detail = response.read(4096).lower()
+            except (OSError, http.client.HTTPException):
+                detail = b''
+            if b'mmdb' in detail or b'geoip' in detail:
+                operation = '加载 GeoIP 分流库或规则'
+            elif b'geosite' in detail:
+                operation = '加载 GeoSite 分流库或规则'
+            elif b'rules[' in detail:
+                operation = '加载分流规则'
+            elif b'proxy-groups' in detail:
+                operation = '加载策略组'
+            elif b'proxies[' in detail or b'proxy ' in detail:
+                operation = '加载节点配置'
+            elif b'listener' in detail:
+                operation = '加载监听端口'
+            elif b'dns' in detail:
+                operation = '加载 DNS 配置'
+    elif method == 'PATCH' and route == '/configs':
+        operation = '更新内核设置'
+    elif method == 'PUT' and route.startswith('/proxies/'):
+        operation = '切换策略组节点'
+    elif route in ('/configs', '/proxies', '/rules'):
+        operation = '读取' + {'/configs':'内核配置', '/proxies':'节点', '/rules':'规则'}[route]
+    return ControllerResponseError(f'{operation}失败（HTTP {status}）。', status=status)
+
+
 def _loopback_alias():
     # Mihomo on Windows expects the display alias, not Python's "loopback_0".
     import ctypes
@@ -280,7 +315,7 @@ class CoreAPI:
                 raise ControllerCancelled('控制接口请求已取消。')
             connection.response_class = lambda sock, **kw: http.client.HTTPResponse(
                 _ResponseStream(sock, cancelled), **kw)
-            write_attempted = method in ('PUT', 'DELETE')
+            write_attempted = method in ('PUT', 'PATCH', 'DELETE')
             connection.request(method, path, body=body, headers=headers)
             if sent is not None:
                 sent.set()
@@ -291,8 +326,7 @@ class CoreAPI:
                 if response.status in (401, 403):
                     raise ControllerAuthError('控制接口认证失败。', status=response.status)
                 if not 200 <= response.status < 300:
-                    raise ControllerResponseError('控制接口返回错误。',
-                                                  status=response.status)
+                    raise _controller_failure(method, path, response)
                 result = reader(response)
             if cancelled.is_set():
                 raise ControllerCancelled('控制接口请求已取消。')
@@ -369,6 +403,30 @@ class CoreAPI:
             raise ControllerProtocolError('控制接口配置响应格式无效。')
         return data
 
+    @staticmethod
+    def verify_tun(settings, policy):
+        actual = settings.get('tun') or {}
+        if not isinstance(actual, dict) or actual.get('enable') is not bool(policy):
+            raise ControllerProtocolError('TUN 启用状态回读不一致。')
+        if policy:
+            if (actual.get('device') != 'RelayHarborTUN' or
+                    str(actual.get('stack')).lower() != 'gvisor' or
+                    actual.get('auto-route') is not True or actual.get('auto-detect-interface', False) or
+                    actual.get('dns-mode') != 'disabled' or actual.get('dns-hijack') or
+                    actual.get('mtu') != policy['mtu'] or
+                    set(actual.get('route-address') or []) != set(policy['route-address'])):
+                raise ControllerProtocolError('TUN 网卡、协议栈或接管路由回读不一致。')
+
+    def set_tun(self, policy):
+        # Native Mihomo PATCH does not replace the provider, selections or rules.
+        with self._lock:
+            self._send('PATCH', '/configs', {'tun': policy or {'enable': False}}, timeout=15)
+            settings = self.configs()
+            self.verify_tun(settings, policy)
+            if (settings.get('mixed-port') != self.host.port or settings.get('allow-lan') is not False
+                    or (policy and settings.get('interface-name') != self.host.tun_uplink)):
+                raise ControllerProtocolError('TUN 内核端口或出口不一致。')
+
     def rules(self):
         data = self._send('GET', '/rules')
         if not isinstance(data, dict) or not isinstance(data.get('rules'), list):
@@ -395,6 +453,9 @@ class CoreAPI:
             # Bind all reloads, including rollback, to the pre-TUN network.
             if isinstance(interface, str) and interface:
                 payload = _bind_tun(payload, interface)
+                policy = getattr(self.host, 'tun_policy', None)
+                if isinstance(policy, dict) and policy:
+                    payload['tun'] = dict(policy)
                 if payload.get('rules') != ['MATCH,REJECT']:
                     payload['sniffer'] = {
                         'enable': True, 'parse-pure-ip': True,
@@ -410,6 +471,8 @@ class CoreAPI:
                     applied = self.configs()
                     if applied.get('interface-name') != interface or applied.get('ipv6') is not True:
                         raise ControllerProtocolError('TUN 出口网卡回读不一致。')
+                    if isinstance(policy, dict) and policy:
+                        self.verify_tun(applied, policy)
                 return result
             except ControllerTimeout as exc:
                 if not exc.info.get('write_attempted'):

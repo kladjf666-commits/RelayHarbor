@@ -53,7 +53,7 @@ class TunBoundary(fixtures.T07Fixture):
 
     @patch('tun_bridge.available', return_value=True)
     @patch('tun_bridge.Bridge')
-    def test_tun_handoff_disconnect_crash_and_close(self, factory, available):
+    def test_native_tun_disconnect_crash_and_close(self, factory, available):
         session, core, adapter = self.prepared()
         bridge = factory.return_value
         bridge.interface = 'Ethernet'
@@ -149,17 +149,45 @@ class TunBoundary(fixtures.T07Fixture):
         policy = config_model.yaml.safe_load(subprocess.check_output([str(helper), '--policy']))
         self.assertTrue(policy['tun']['enable'])
         self.assertEqual(policy['tun']['dns-mode'], 'disabled')
-        self.assertFalse(policy['allow-lan'])
+        self.assertEqual(set(policy), {'tun'})
         self.assertEqual(policy['tun']['route-address'], ['0.0.0.0/1', '128.0.0.0/1','::/1','8000::/1'])
         self.assertNotIn('192.0.2.77/32', str(policy))
         self.assertFalse({'listeners', 'external-controller', 'mixed-port', 'proxy-providers'} & policy.keys())
-        self.assertEqual(policy['proxies'], [dict(name='LocalRelay', type='socks5',
-                                                  server='127.0.0.1', port=17890, udp=True)])
+        self.assertFalse({'rules','proxies','proxy-groups'} & policy.keys())
         self.assertFalse(list(Path(package).rglob("*.ps1")))
-        self.assertEqual(json.loads((package / "package.json").read_text("utf-8-sig"))["version"], "1.1.1")
+        self.assertEqual(json.loads((package / "package.json").read_text("utf-8-sig"))["version"], "1.2.1")
 
 
 class SwitchTakeover(fixtures.T07Fixture):
+    def test_elevation_cancel_keeps_original_core_and_proxy(self):
+        s, _, adapter = self.connected_system()
+        before = s.host
+        saved = s._proxy_record['original']
+        adapter.reset_calls()
+        with patch('tun_bridge.Supervisor', side_effect=tun_bridge.TunError('取消授权')):
+            result = s._promote_tun_locked(saved)
+        self.assertIn('取消授权',result['error'])
+        self.assertTrue(result['systemProxy']['applied'])
+        self.assertIs(s.host,before)
+        self.assertFalse(adapter.writes())
+
+    def test_elevation_first_stops_old_before_starting_new(self):
+        s, _, _ = self.prepared()
+        state = s.connect(0)
+        old = s.host
+        launcher = Mock()
+        def start(port, mode, **kwargs):
+            self.assertFalse(old.running)
+            self.assertEqual((port,mode),(state['port'],'tun'))
+            self.assertIs(kwargs['_launcher'],launcher)
+            s.host = Mock(tun_launcher=launcher)
+            return {'tunActive':True}
+        with patch('tun_bridge.Supervisor',return_value=launcher), patch.object(s,'connect',side_effect=start):
+            result = s._promote_tun_locked(None)
+        self.assertTrue(result['tunActive'])
+        launcher.close.assert_not_called()
+        s.host = None
+
     def test_live_system_local(self):
         s, _, adapter = self.prepared()
         pid = s.connect(0)['pid']
@@ -213,16 +241,100 @@ class SwitchTakeover(fixtures.T07Fixture):
         factory.assert_not_called()
 
 
-class HandoffTests(unittest.TestCase):
-    def test_interruption_and_cleanup_are_independent(self):
+class NativeTunTests(unittest.TestCase):
+    def test_private_geo_uses_only_owner_acknowledgement(self):
+        from types import SimpleNamespace
+        import subscriptions
+        host = SimpleNamespace(tun_launcher=SimpleNamespace(geo_files={'Country.mmdb'}))
+        model = SimpleNamespace(needs_country=True, needs_sites=True)
+        with self.assertRaisesRegex(config_model.ConfigError, 'geosite.dat'):
+            subscriptions._stage_geo(host, model)
+        host.tun_launcher.geo_files.add('geosite.dat')
+        subscriptions._stage_geo(host, model)
+        host.tun_launcher.geo_files.clear()
+        with self.assertRaisesRegex(config_model.ConfigError, 'Country.mmdb'):
+            subscriptions._stage_geo(host, model)
+        model.needs_country = model.needs_sites = False
+        subscriptions._stage_geo(host, model)
+
+    def test_geo_pins_match_elevated_helper(self):
+        import subscriptions
+        source = (Path(__file__).resolve().parents[1]/'windows'/'TunBridge.cs').read_text('utf8')
+        for digest in subscriptions._GEO_FILES.values():
+            self.assertIn(digest, source)
+
+    def test_private_geo_receipt(self):
+        child = Mock()
+        child.poll.return_value = None
+        for mask, expected in enumerate([set(), {'Country.mmdb'}, {'geosite.dat'},
+                                         {'Country.mmdb','geosite.dat'}]):
+            owner = tun_bridge.Supervisor.__new__(tun_bridge.Supervisor)
+            owner.child, owner.pid = child, None
+            child.stdout.readline.return_value = f'PID 1324 {mask}\n'.encode()
+            owner.spawn(12340,12341,'a'*43)
+            self.assertEqual(owner.geo_files, expected)
+            self.assertEqual(owner.pid, 1324)
+
+    def test_controller_error_identifies_failed_step_only(self):
+        response = Mock(status=400)
+        response.read.return_value = b'rules[0] private-value: cannot download MMDB'
+        error = core_api._controller_failure('PUT', '/configs?force=false', response)
+        self.assertIn('GeoIP', str(error))
+        self.assertIn('400', str(error))
+        self.assertNotIn('private-value', str(error))
+        response.read.assert_called_once_with(4096)
+        error = core_api._controller_failure('PUT','/proxies/private-value',response)
+        self.assertNotIn('private-value', str(error))
+        self.assertIn('策略组', str(error))
+
+    def test_native_tun_toggle_uses_owned_controller_and_same_pid(self):
+        host = Mock(running=True, pid=701, port=15601, control_port=15602, tun_uplink='LAN')
+        host.tun_launcher.pid = 701
+        host.tun_launcher.poll.return_value = None
         bridge = tun_bridge.Bridge.__new__(tun_bridge.Bridge)
-        bridge.child, bridge.ready = Mock(), True
-        bridge.child.wait.return_value = 737
-        self.assertIn('IPv4', bridge.stop())
-        bridge.child, bridge.ready = Mock(), True
-        bridge.child.wait.return_value = 837
-        with self.assertRaisesRegex(tun_bridge.TunError, 'IPv4.*未确认'):
+        bridge.host, bridge.ready, bridge.armed = None, False, False
+        bridge.index, bridge.token, bridge.interface = 6, 'A'*64+'4', 'LAN'
+        bridge.policy = {'enable':True,'device':'RelayHarborTUN'}
+        with patch.object(tun_bridge, '_verify'), patch('core_host._loopback_listener_pid',return_value=701), \
+                patch('core_api.CoreAPI') as factory, patch('subprocess.Popen') as spawn:
+            bridge.start(host)
+            self.assertTrue(bridge.running)
+            self.assertEqual(host.tun_policy, bridge.policy)
             bridge.stop()
+            self.assertFalse(bridge.running)
+            self.assertIsNone(host.tun_policy)
+            self.assertEqual([c.args[0] for c in factory.return_value.set_tun.call_args_list],[bridge.policy,None])
+            spawn.assert_not_called()
+            host.stop.assert_not_called()
+
+    def test_controller_reload_preserves_native_tun_only_on_main(self):
+        policy = {'enable':True,'device':'RelayHarborTUN','auto-route':True,'stack':'gvisor',
+                  'mtu':1400,'dns-mode':'disabled','route-address':['192.0.2.77/32']}
+        host = Mock(tun_uplink='LAN', tun_policy=policy, running=True, pid=728, port=17890,
+                    control_port=16790, instance_id='own',control_secret='fixture',expected_version='v1.19.35')
+        api = core_api.CoreAPI(host)
+        settings = {'interface-name':'LAN','ipv6':True,'tun':policy}
+        raw = {'rules':['MATCH,REJECT'],'tun':{'enable':False}}
+        with patch.object(api, '_send', side_effect=[None,settings]) as send:
+            api.load_config(raw)
+            self.assertEqual(json.loads(send.call_args_list[0][0][2]['payload'])['tun'],policy)
+            self.assertFalse(raw['tun']['enable'])
+        with patch.object(api,'_send',side_effect=[None,dict(settings,tun={'enable':False})]):
+            with self.assertRaises(core_api.ControllerProtocolError):
+                api.load_config(raw)
+        host.tun_policy = None
+        with patch.object(api,'_send',side_effect=[None,dict(settings,tun={'enable':False})]) as send:
+            api.load_config(raw)
+            self.assertFalse(json.loads(send.call_args_list[0][0][2]['payload'])['tun']['enable'])
+
+    def test_shutdown_requires_route_recovery(self):
+        host = Mock(pid=101,running=False)
+        bridge = tun_bridge.Bridge.__new__(tun_bridge.Bridge)
+        bridge.host, bridge.ready, bridge.armed, bridge.pid = host, True, True, 101
+        with patch.object(bridge, '_restored', return_value=False):
+            with self.assertRaisesRegex(tun_bridge.TunError,'原路由'):
+                bridge.stop()
+        host.stop.assert_called_once()
 
     def test_hung_ready_times_out(self):
         child = Mock()
@@ -267,9 +379,9 @@ class HandoffTests(unittest.TestCase):
         self.assertNotIn('interface-name', local)
         self.assertNotIn('interface-name', config)
 
-    def test_wrong_socks_listener_rejected_before_uac(self):
+    def test_wrong_mixed_listener_rejected_before_tun(self):
         host = Mock(running=True,port=15382,pid=725)
         with patch('core_host._loopback_listener_pid',return_value=726), patch('socket.create_connection') as dial:
             with self.assertRaisesRegex(tun_bridge.TunError,'归属'):
-                tun_bridge._check_handoff(host)
+                tun_bridge._check_owner(host)
             dial.assert_not_called()

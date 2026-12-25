@@ -1,5 +1,7 @@
-// A session-scoped TUN bridge. Only the fixed loopback SOCKS handoff runs
-// elevated. Subscription parsing, policy and controller stay in the user core.
+// One verified Mihomo owns the controller, subscriptions and native TUN.
+// The launcher never transports network traffic or accepts a program path.
+using System.IO.Pipes;
+using System.Collections.Concurrent;
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -33,16 +35,59 @@ internal static class Bridge {
     const string Routes="0.0.0.0/1, 128.0.0.0/1, '::/1', '8000::/1'";
     const string V4a="1.1.1.1",V4b="200.1.1.1",V6="2606:4700:4700::1111";
 #endif
-    static string Config(int port){
-        Require(port>=1024&&port<=65535);
-        return "mode: rule\nallow-lan: false\nipv6: true\nlog-level: silent\ngeo-auto-update: false\n"+
-            "profile: {store-selected: false, store-fake-ip: false}\ndns: {enable: false}\n"+
-            "tun:\n  enable: true\n  device: "+Device+"\n  stack: gvisor\n  mtu: 1400\n"+
+    // Only the ordinary launcher reads the user's cache. The elevated owner
+    // accepts two bounded, hash-pinned blobs, never a path from the client.
+    static readonly string[] GeoNames={"Country.mmdb","geosite.dat"};
+    static readonly string[] GeoHashes={
+        "c03dce77031b24ae3fe1aa1c2206cedf8cbbbd0b563002f6e83f71d72a8584aa",
+        "346e6ea9fe56ad1d72d5b1b9a91cd849fdfae705c09c4c2619e283d53e7fbf4d"};
+    const int MaxGeoSize=32*1024*1024;
+    static bool ValidGeo(byte[] bytes,int index){
+        using(var sha=SHA256.Create())
+            return String.Equals(BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-",""),
+                GeoHashes[index],StringComparison.OrdinalIgnoreCase);
+    }
+    static byte[] ReadGeo(int index){
+        try{
+            var root=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if(String.IsNullOrEmpty(root))return null;
+            var path=Path.Combine(root,"RelayHarbor","geo",GeoNames[index]);
+            if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)return null;
+            using(var input=new BinaryReader(File.OpenRead(path))){
+                long size=input.BaseStream.Length;
+                if(size<1||size>MaxGeoSize)return null;
+                var bytes=input.ReadBytes((int)size);
+                return bytes.Length==size&&ValidGeo(bytes,index)?bytes:null;
+            }
+        }catch(IOException){return null;}catch(UnauthorizedAccessException){return null;}
+    }
+    static byte ReceiveGeo(BinaryReader reader,string dir){
+        byte mask=0;
+        for(int i=0;i<GeoNames.Length;i++){
+            int size=reader.ReadInt32();
+            if(size==0)continue;
+            Require(size>0&&size<=MaxGeoSize);
+            var bytes=reader.ReadBytes(size);
+            Require(bytes.Length==size&&ValidGeo(bytes,i));
+            using(var output=File.Open(Path.Combine(dir,GeoNames[i]),FileMode.CreateNew,FileAccess.Write))
+                output.Write(bytes,0,size);
+            mask|=(byte)(1<<i);
+        }
+        return mask;
+    }
+    static string Policy(){
+        return "tun:\n  enable: true\n  device: "+Device+"\n  stack: gvisor\n  mtu: 1400\n"+
             "  auto-route: true\n  auto-detect-interface: false\n  strict-route: false\n"+
             "  dns-mode: disabled\n  dns-hijack: []\n  inet6-address: [fdfe:dcba:9876::1/126]\n"+
-            "  route-address: ["+Routes+"]\n"+
-            "proxies:\n  - {name: LocalRelay, type: socks5, server: 127.0.0.1, port: "+port+", udp: true}\n"+
-            "rules:\n  - MATCH,LocalRelay\n";
+            "  route-address: ["+Routes+"]\n";
+    }
+    static string Bootstrap(int port,int control,string secret){
+        Require(port>=1024&&port<=65535&&control>=1024&&control<=65535&&port!=control);
+        Require(System.Text.RegularExpressions.Regex.IsMatch(secret,@"\A[a-zA-Z0-9_-]{43}\z"));
+        return "mode: rule\nallow-lan: false\nbind-address: 127.0.0.1\nmixed-port: "+port+
+            "\nexternal-controller: 127.0.0.1:"+control+"\nsecret: '"+secret+"'\n"+
+            "log-level: silent\ngeo-auto-update: false\ndns: {enable: false}\n"+
+            "profile: {store-selected: false, store-fake-ip: false}\ntun: {enable: false}\nrules: [\"MATCH,REJECT\"]\n";
     }
     [DllImport("iphlpapi.dll")] static extern int GetBestInterface(uint dest,out int index);
     [DllImport("iphlpapi.dll")] static extern int GetExtendedTcpTable(IntPtr table,ref int size,bool sort,int family,int kind,int reserved);
@@ -161,37 +206,110 @@ internal static class Bridge {
             return false;
         }
     }
-    // The foreground launcher creates two unpredictable local events. Neither
-    // direction carries data, configuration, paths or a command interpreter.
-    static string Event(string id,string suffix){return @"Local\RelayHarbor-"+id+suffix;}
-    static int Start(int pid,int port,int index,string token){
-        Require(System.Text.RegularExpressions.Regex.IsMatch(token,@"\A[A-F0-9]{64}[46]\z"));
+    [DllImport("kernel32.dll")] static extern bool GetNamedPipeClientProcessId(IntPtr pipe,out int pid);
+    [DllImport("kernel32.dll")] static extern bool GetNamedPipeServerProcessId(IntPtr pipe,out int pid);
+    static void Reply(string line){Console.WriteLine(line);Console.Out.Flush();}
+    static PathState Inspect(int index,string token){
+        var path=new PathState(Uplink());
+        stage=36;
+        Require(path.v4==index&&path.Token==token);
+        return path;
+    }
+    static int Monitor(Process owner,int pid,int port,int control,BlockingCollection<string> lines){
+        PathState path=null;
+        bool watching=false;
+        int misses=0;
+        var timer=Stopwatch.StartNew();
+        while(!owner.HasExited){
+            string command;
+            if(lines.TryTake(out command,400)){
+                if(command=="EXIT")return 0;
+                if(command.StartsWith("ARM ",StringComparison.Ordinal)){
+                    var parts=command.Split(' ');
+                    Require(path==null&&parts.Length==3);
+                    path=Inspect(int.Parse(parts[1]),parts[2]);
+                    timer.Restart();
+                }else if(command=="ON"&&path!=null&&!watching){
+                    stage=31;
+                    bool valid=false;
+                    for(int i=0;;i++){
+                        int check=path.Check(false);
+                        if(check==0){valid=true;break;}
+                        if(i==70){Reply("ERROR "+check);break;}
+                        if(owner.HasExited)return 7;
+                        Thread.Sleep(100);
+                    }
+                    if(!valid)continue;
+                    watching=true;misses=0;
+                }else if(command=="PAUSE"&&path!=null){
+                    watching=false;timer.Restart();
+                }else if(command=="RESTORED"&&path!=null&&!watching){
+                    if(!path.Restored()){Reply("ERROR 8");continue;}
+                    path=null;
+                }else return 31;
+                Reply("READY");
+            }
+            if(path==null)continue;
+            if(!watching){if(timer.ElapsedMilliseconds>30000)return 31;continue;}
+            int status=path.Check(false);
+            if(status==0&&(!Listener(port,pid)||!Listener(control,pid)))status=25;
+            if(status==0)misses=0;
+            else if(status==36||++misses>=3)return status;
+        }
+        return owner.ExitCode==0?7:owner.ExitCode;
+    }
+    static int Launch(){
         stage=11;
-        var id=Guid.NewGuid().ToString("N");
-        using(var ready=new EventWaitHandle(false,EventResetMode.ManualReset,Event(id,"-ready")))
-        using(var stop=new EventWaitHandle(false,EventResetMode.ManualReset,Event(id,"-stop"))){
-            var parent=Process.GetCurrentProcess().Id;
-            var info=new ProcessStartInfo(Image,"--capture "+pid+" "+port+" "+index+" "+parent+" "+id+" "+token){
+        string id=Guid.NewGuid().ToString("N");
+        int parent=Process.GetCurrentProcess().Id;
+        var lines=new BlockingCollection<string>();
+        new Thread(delegate(){
+            try{string line;while((line=Console.ReadLine())!=null)lines.Add(line);}
+            finally{lines.Add("EXIT");}
+        }){IsBackground=true}.Start();
+        using(var pipe=new NamedPipeServerStream("RH-Core-"+id,PipeDirection.InOut,1,
+            PipeTransmissionMode.Byte,PipeOptions.Asynchronous))
+        using(var stop=new EventWaitHandle(false,EventResetMode.ManualReset,@"Local\RH-Stop-"+id)){
+            var pending=pipe.BeginWaitForConnection(null,null);
+            var info=new ProcessStartInfo(Image,"--own "+parent+" "+id){
                 Verb="runas",UseShellExecute=true,WindowStyle=ProcessWindowStyle.Hidden,
                 WorkingDirectory=Environment.SystemDirectory};
-            var eof=new ManualResetEvent(false);
-            new Thread(delegate(){try{Console.ReadLine();}finally{eof.Set();}}){IsBackground=true}.Start();
             stage=12;
-            using(var child=Process.Start(info)){
-                stage=13;
+            using(var owner=Process.Start(info)){
                 try{
-                    var elapsed=Stopwatch.StartNew();
-                    while(!ready.WaitOne(150)){
-                        if(child.HasExited)return child.ExitCode;
-                        if(eof.WaitOne(0)||elapsed.ElapsedMilliseconds>18000)return 6;
+                    stage=13;
+                    var timer=Stopwatch.StartNew();
+                    while(!pending.AsyncWaitHandle.WaitOne(100)){
+                        if(owner.HasExited)return owner.ExitCode;
+                        if(timer.ElapsedMilliseconds>15000)return 6;
                     }
-                    Console.WriteLine("READY");Console.Out.Flush();
-                    while(!eof.WaitOne(250))if(child.HasExited)return child.ExitCode==0?7:child.ExitCode;
-                }finally{
-                    stop.Set();
-                    child.WaitForExit(8000);
-                }
-                return child.HasExited?child.ExitCode:8;
+                    pipe.EndWaitForConnection(pending);
+                    int remote;
+                    Require(GetNamedPipeClientProcessId(pipe.SafePipeHandle.DangerousGetHandle(),out remote)&&remote==owner.Id);
+                    var reader=new BinaryReader(pipe);
+                    var writer=new BinaryWriter(pipe);
+                    if(reader.ReadByte()!=1)return 6;
+                    Reply("READY");
+                    string line;
+                    if(!lines.TryTake(out line,60000)||line=="EXIT")return 0;
+                    var data=line.Split(' ');
+                    Require(data.Length==3);
+                    int port=int.Parse(data[0]),control=int.Parse(data[1]);
+                    Bootstrap(port,control,data[2]);
+                    writer.Write(port);writer.Write(control);writer.Write(Encoding.ASCII.GetBytes(data[2]));writer.Flush();
+                    for(int i=0;i<GeoNames.Length;i++){
+                        byte[] bytes=ReadGeo(i);
+                        writer.Write(bytes==null?0:bytes.Length);
+                        if(bytes!=null)writer.Write(bytes);
+                    }
+                    writer.Flush();
+                    int pid=reader.ReadInt32();
+                    byte geo=reader.ReadByte();
+                    Require(pid>0&&geo<=3);
+                    Reply("PID "+pid+" "+geo);
+                    return Monitor(owner,pid,port,control,lines);
+                }catch(EndOfStreamException){return owner.WaitForExit(3000)?owner.ExitCode:6;}
+                finally{stop.Set();owner.WaitForExit(5500);}
             }
         }
     }
@@ -230,77 +348,61 @@ internal static class Bridge {
         Require((dir.Attributes&FileAttributes.ReparsePoint)==0&&dir.GetAccessControl().AreAccessRulesProtected);
         return dir;
     }
-    static int Capture(int pid,int port,int index,int owner,string id,string token){
+    static int Own(int parent,string id){
         stage=20;
         Require(Admin()&&Environment.Is64BitProcess&&Guid.ParseExact(id,"N").ToString("N")==id);
-        Require(port>=1024&&port<=65535&&index>0);
         stage=21;
         using(var gate=new Mutex(false,@"Global\RelayHarbor-Tun-03"))
-        using(var client=Process.GetProcessById(owner))
-        using(var core=Process.GetProcessById(pid))
-        using(var ready=EventWaitHandle.OpenExisting(Event(id,"-ready")))
-        using(var stop=EventWaitHandle.OpenExisting(Event(id,"-stop"))){
+        using(var client=Process.GetProcessById(parent))
+        using(var stop=EventWaitHandle.OpenExisting(@"Local\RH-Stop-"+id))
+        using(var pipe=new NamedPipeClientStream(".","RH-Core-"+id,PipeDirection.InOut,
+            PipeOptions.None,TokenImpersonationLevel.Identification)){
             stage=22;
             Require(gate.WaitOne(0)&&!stop.WaitOne(0));
             stage=23;
-            var session=Process.GetCurrentProcess().SessionId;
-            Require(session!=0&&client.SessionId==session&&core.SessionId==session&&
-                String.Equals(client.MainModule.FileName,Image,StringComparison.OrdinalIgnoreCase));
+            int session=Process.GetCurrentProcess().SessionId;
+            Require(session!=0&&client.SessionId==session&&String.Equals(client.MainModule.FileName,Image,StringComparison.OrdinalIgnoreCase));
+            pipe.Connect(8000);
+            int remote;
+            Require(GetNamedPipeServerProcessId(pipe.SafePipeHandle.DangerousGetHandle(),out remote)&&remote==parent);
             stage=24;
-            var source=Path.Combine(Path.GetDirectoryName(Image),"mihomo",Core);
-            Require(String.Equals(core.MainModule.FileName,source,StringComparison.OrdinalIgnoreCase));
+            string source=Path.Combine(Path.GetDirectoryName(Image),"mihomo",Core);
             VerifyCore(source);
-            stage=25;
-            Require(Listener(port,pid));
-            stage=26;
-            var path=new PathState(Uplink());
-            stage=36;
-            Require(path.v4==index&&path.Token==token);
             stage=27;
             OwnJob();
+            var writer=new BinaryWriter(pipe);
+            var reader=new BinaryReader(pipe);
+            writer.Write((byte)1);writer.Flush();
+            int port=reader.ReadInt32(),control=reader.ReadInt32();
+            string config=Bootstrap(port,control,Encoding.ASCII.GetString(reader.ReadBytes(43)));
             stage=28;
             var dir=PrivateFolder();
-            var exe=Path.Combine(dir.FullName,"RelayHarbor-Capture.exe");
+            var exe=Path.Combine(dir.FullName,Core);
             var yaml=Path.Combine(dir.FullName,"config.yaml");
             try{
+                stage=42;
+                byte geo=ReceiveGeo(reader,dir.FullName);
                 stage=29;
                 File.Copy(source,exe,false);
                 VerifyCore(exe);
-                File.WriteAllText(yaml,Config(port),new UTF8Encoding(false));
+                File.WriteAllText(yaml,config,new UTF8Encoding(false));
                 var info=new ProcessStartInfo(exe,"-d . -f config.yaml"){WorkingDirectory=dir.FullName,UseShellExecute=false};
                 info.EnvironmentVariables.Clear();
 #if RH_TUN_TEST
-                // The fixture exclusively routes the two documentation addresses.
                 info.EnvironmentVariables["SKIP_SYSTEM_IPV6_CHECK"]="true";
 #endif
                 info.EnvironmentVariables["SystemRoot"]=Environment.GetFolderPath(Environment.SpecialFolder.Windows);
                 info.EnvironmentVariables["PATH"]=Environment.SystemDirectory;
                 info.EnvironmentVariables["TEMP"]=info.EnvironmentVariables["TMP"]=dir.FullName;
-                Require(!client.HasExited&&!core.HasExited&&!stop.WaitOne(0)&&Listener(port,pid));
+                Require(!client.HasExited&&!stop.WaitOne(0));
                 stage=30;
                 Console.CancelKeyPress+=delegate(object s,ConsoleCancelEventArgs a){a.Cancel=true;};
-                int outcome=0;
                 using(var child=Process.Start(info)){
                     try{
-                        stage=31;
-                        var sw=Stopwatch.StartNew();
-                        while(true){
-                            int check=path.Check(false);
-                            if(client.HasExited||core.HasExited||child.HasExited||stop.WaitOne(0)){outcome=6;break;}
-                            if(check==0&&Listener(port,pid)){ready.Set();break;}
-                            if(sw.ElapsedMilliseconds>12000){outcome=check==0?25:check;break;}
-                            stop.WaitOne(160);
-                        }
-                        while(outcome==0&&!stop.WaitOne(1000)){
-                            if(core.HasExited||client.HasExited||child.HasExited){outcome=7;break;}
-                            outcome=path.Check(false);
-                            if(outcome==0&&!Listener(port,pid))outcome=25;
-                        }
-                    }catch{
-                        outcome=stage;
+                        writer.Write(child.Id);writer.Write(geo);writer.Flush();
+                        while(!stop.WaitOne(250)&&!client.HasExited)if(child.HasExited)return 7;
                     }finally{
                         if(!child.HasExited){
-                            // Never send a control event to a shared console.
                             uint[] ids=new uint[3];
                             if(GetConsoleProcessList(ids,3)==2&&Array.IndexOf(ids,(uint)child.Id)>=0)
                                 GenerateConsoleCtrlEvent(0,0);
@@ -308,13 +410,10 @@ internal static class Bridge {
                         }
                     }
                 }
-                // Check cleanup even after a timeout, a crashed core, or lost routes.
-                // Only these explicit status ranges prove the cleanup check ran.
-                if(!path.Restored())return outcome==0?8:800+outcome;
-                return outcome==0?0:700+outcome;
+                return 0;
             }finally{
-                foreach(var name in new[]{"cache.db","cache.db.lock","config.yaml","RelayHarbor-Capture.exe"}){
-                    try{File.Delete(Path.Combine(dir.FullName,name));}catch(IOException){}
+                foreach(var file in new[]{"cache.db","cache.db.lock","config.yaml",GeoNames[0],GeoNames[1],Core}){
+                    try{File.Delete(Path.Combine(dir.FullName,file));}catch(IOException){}
                 }
                 try{dir.Delete(false);}catch(IOException){}
             }
@@ -322,7 +421,7 @@ internal static class Bridge {
     }
     public static int Main(string[] args){
         try{
-            if(args.Length==1&&args[0]=="--policy"){Console.Write(Config(17890));return 0;}
+            if(args.Length==1&&args[0]=="--policy"){Console.Write(Policy());return 0;}
 #if RH_TUN_TEST
             var guest=Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Virtual Machine\Guest\Parameters","VirtualMachineId","");
             Guid vm;
@@ -343,8 +442,9 @@ internal static class Bridge {
                 Console.WriteLine(link.GetIPProperties().GetIPv4Properties().Index+" "+
                     Convert.ToBase64String(Encoding.UTF8.GetBytes(link.Name))+" "+path.Token);return 0;
             }
-            if(args.Length==5&&args[0]=="--start")return Start(int.Parse(args[1]),int.Parse(args[2]),int.Parse(args[3]),args[4]);
-            if(args.Length==7&&args[0]=="--capture")return Capture(int.Parse(args[1]),int.Parse(args[2]),int.Parse(args[3]),int.Parse(args[4]),args[5],args[6]);
+            if(args.Length==1&&args[0]=="--launch")return Launch();
+            if(args.Length==3&&args[0]=="--own")return Own(int.Parse(args[1]),args[2]);
+            if(args.Length==3&&args[0]=="--restored"){Inspect(int.Parse(args[1]),args[2]);return 0;}
         }catch(System.ComponentModel.Win32Exception e){return e.NativeErrorCode==1223?5:stage;}
         catch(Exception){return stage;}
         return 2;

@@ -293,6 +293,7 @@
       <TextBlock x:Name="Wordmark" VerticalAlignment="Center" Margin="10,0,0,0" FontFamily="Segoe UI" FontSize="21" FontWeight="SemiBold" Foreground="{DynamicResource HeadingBrush}" Text="RelayHarbor"/>
      </StackPanel>
      <Button DockPanel.Dock="Right" VerticalAlignment="Center" x:Name="RefreshTop" Style="{StaticResource Icon}" AutomationProperties.Name="刷新状态  F5" ToolTip="刷新状态  F5"><Viewbox Width="18" Height="18"><Canvas Width="24" Height="24"><Path Data="M21 4 V10 H15 M3 20 V14 H9 M21 10 A9.2 9.2 0 0 0 4 8 M3 14 A9.2 9.2 0 0 0 20 16" Stroke="{DynamicResource BodyBrush}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/></Canvas></Viewbox></Button>
+     <Button x:Name="UpdateBadge" DockPanel.Dock="Right" Content="更新" Visibility="Collapsed" Style="{StaticResource Primary}" Margin="3,0" Padding="8,0" VerticalAlignment="Center" AutomationProperties.Name="查看新版本"/>
      <Border x:Name="StatusChip" DockPanel.Dock="Right" Background="#EAF1FE" CornerRadius="16" VerticalAlignment="Center" Padding="12,7" Margin="4,0">
       <StackPanel Orientation="Horizontal">
       <Ellipse x:Name="StatusDot" Width="8" Height="8" Fill="#EF4444" Margin="0,0,8,0"/>
@@ -1022,6 +1023,35 @@
    </StackPanel>
 
    <StackPanel x:Name="SettingsPage" Visibility="Collapsed">
+    <Border Style="{StaticResource Card}" Margin="0,0,0,12">
+     <StackPanel>
+      <DockPanel>
+       <Button DockPanel.Dock="Right" x:Name="CheckUpdates" Style="{StaticResource Secondary}" Content="检查更新"/>
+       <WrapPanel VerticalAlignment="Center">
+        <TextBlock Style="{StaticResource Section}" Text="软件更新" VerticalAlignment="Center"/>
+        <TextBlock Style="{StaticResource Meta}" x:Name="UpdateVersion" Margin="12,0,0,0" VerticalAlignment="Center"/>
+       </WrapPanel>
+      </DockPanel>
+      <WrapPanel>
+       <CheckBox x:Name="AutoUpdate" Margin="0,12,24,0" Content="自动检查更新" ToolTip="启动时直连 GitHub，连接后通过本机代理检查。两种路径各每 24 小时一次。"/>
+       <CheckBox x:Name="PreviewUpdate" Margin="0,12,0,0" Content="接收测试版本"/>
+      </WrapPanel>
+      <TextBlock Style="{StaticResource Meta}" x:Name="UpdateStatus" Margin="0,12,0,0" TextWrapping="Wrap"/>
+      <StackPanel x:Name="UpdateDetails" Visibility="Collapsed">
+       <Border Height="1" Margin="0,14,0,12" Background="{DynamicResource BorderBrushSoft}"/>
+       <TextBlock x:Name="UpdateTitle" Style="{StaticResource Metric}" TextWrapping="Wrap"/>
+       <ScrollViewer MaxHeight="176" VerticalScrollBarVisibility="Auto" Margin="0,6,0,8">
+        <TextBlock x:Name="UpdateNotes" Style="{StaticResource Meta}" TextWrapping="Wrap"/>
+       </ScrollViewer>
+       <ProgressBar x:Name="UpdateProgress" Visibility="Collapsed" Margin="0,0,0,10" Height="5" Maximum="100" Foreground="{DynamicResource AccentInk}"/>
+       <WrapPanel>
+        <Button x:Name="InstallUpdate" Content="下载更新" Style="{StaticResource Primary}" Margin="0,0,8,0"/>
+        <Button x:Name="LaterUpdate" Content="稍后" Style="{StaticResource Secondary}" Margin="0,0,8,0"/>
+        <Button x:Name="SkipUpdate" Content="跳过此版本" Style="{StaticResource Secondary}"/>
+       </WrapPanel>
+      </StackPanel>
+     </StackPanel>
+    </Border>
     <Border Style="{StaticResource Card}" Margin="0,0,0,12">
      <StackPanel>
       <TextBlock Style="{StaticResource Section}" Text="自动化"/>

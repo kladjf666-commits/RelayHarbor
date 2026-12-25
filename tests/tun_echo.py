@@ -1,4 +1,4 @@
-"""Local echo fixture. The VM build routes ONLY the two documentation IPs.
+"""Native single-core TUN echo fixture. The VM build routes ONLY the two documentation IPs.
 
 Run without arguments for the unprivileged, loopback-only SOCKS check.
 --guest uses a separate, VM-specific bridge. Never load a subscription.
@@ -146,20 +146,53 @@ def run(package, guest, preflight=False, interface=None, results=None):
         host = core_host.CoreHost(package/'mihomo/mihomo-windows-amd64-v1.exe',
             standalone.CORE_SHA256, standalone.CORE_VERSION, work_root=tmp)
         try:
+            if bridge:
+                results.append("请求单核授权")
+                host.tun_launcher = tun_bridge.Supervisor()
+                results.append("权限助手就绪  OK")
             host.start()
+            active_pid = host.pid
             api = core_api.CoreAPI(host)
             if bridge or interface:
                 host.tun_uplink = bridge.interface if bridge else interface
-            api.load_config({'mode':'rule','allow-lan':False,'bind-address':LO,'mixed-port':host.port,
+            payload = {'mode':'rule','allow-lan':False,'bind-address':LO,'mixed-port':host.port,
                 'ipv6':True,'dns':{'enable':False},'tun':{'enable':False},'geo-auto-update':False,
                 'proxies':[dict(name='LocalEcho',type='socks5',server=LO,port=echo.server_address[1],udp=True)],
                 'rules':['IP-CIDR,192.0.2.77/32,LocalEcho,no-resolve',
-                         'IP-CIDR6,2001:db8::77/128,LocalEcho,no-resolve','MATCH,REJECT']})
-            tun_bridge._check_handoff(host)
+                         'IP-CIDR6,2001:db8::77/128,LocalEcho,no-resolve','MATCH,REJECT']}
             if bridge:
-                results.append("本机转交  OK")
-                bridge.start(host)
-                results.append("虚拟网卡和专用路由  OK")
+                available = host.tun_launcher.geo_files
+                results.append("已核验分流库  " + (", ".join(sorted(available)) or "无"))
+                if 'Country.mmdb' in available:
+                    # Exercise the private -d directory on load and reload. Both
+                    # target IPs still match the echo rules first. No remote URL.
+                    payload['rules'].insert(-1, 'GEOIP,CN,REJECT,no-resolve')
+                    payload['geox-url'] = {'mmdb':'http://127.0.0.1:1/Country.mmdb'}
+            api.load_config(payload)
+            if bridge and 'Country.mmdb' in available:
+                if not any(str(row.get('type','')).lower() == 'geoip' for row in api.rules()):
+                    raise RuntimeError("GeoIP 规则回读失败")
+                results.append("主内核加载 GeoIP 规则  OK")
+            tun_bridge._check_owner(host)
+            if bridge:
+                results.append(f"控制与代理端口同属 Mihomo PID {active_pid}  OK")
+                try:
+                    bridge.start(host)
+                except core_api.ControllerError:
+                    try:
+                        current = api.configs().get("tun", {})
+                        for field in ("enable", "device", "stack", "mtu", "auto-route",
+                                      "auto-detect-interface", "dns-mode", "dns-hijack", "route-address"):
+                            results.append(f"{field} = {current.get(field)!s}"[:120])
+                    except core_api.ControllerError:
+                        results.append("无法读取网卡状态")
+                    raise
+                results.append("原生 TUN 和专用路由  OK")
+                api.load_config(payload)
+                tun_bridge._check_owner(host)
+                if host.pid != active_pid or not api.configs()['tun']['enable']:
+                    raise RuntimeError('策略重载未保留同一内核或网卡')
+                results.append("策略重载同一 PID  OK")
             for label,ip,port,udp in [('TCP IPv4',0,18080,False),('TCP IPv6',1,18080,False),
                                       ('UDP IPv4',0,18080,True),('DNS UDP',0,53,True)]:
                 try:
@@ -167,6 +200,18 @@ def run(package, guest, preflight=False, interface=None, results=None):
                     results.append(label+('  OK' if ok else '  FAIL'))
                 except (OSError, EOFError) as exc:
                     results.append(label+'  FAIL '+type(exc).__name__)
+            if bridge:
+                if bridge.stop():
+                    raise RuntimeError("第一次关闭出现异常")
+                if host.pid != active_pid or api.configs()['tun']['enable']:
+                    raise RuntimeError("关闭 TUN 时内核或路由异常")
+                results.append("第一次关闭并恢复路由  OK")
+                bridge = tun_bridge.Bridge()
+                bridge.start(host)
+                tun_bridge._check_owner(host)
+                if host.pid != active_pid or not send_test(echo, host, bridge, HOSTS[0], 18080, False):
+                    raise RuntimeError("复用主内核重新开启失败")
+                results.append(f"关闭再开仍为 PID {host.pid}  OK")
         finally:
             try:
                 if bridge:
@@ -174,10 +219,12 @@ def run(package, guest, preflight=False, interface=None, results=None):
                     interruption = bridge.stop()
                     if interruption:
                         results.append("FAIL " + interruption)
-                    if started:
+                    elif started:
                         results.append('路由恢复  OK')
             finally:
                 host.stop()
+                if getattr(host, 'tun_launcher', None):
+                    host.tun_launcher.close()
                 echo.done.set()
                 echo.shutdown()
     return results
@@ -202,7 +249,7 @@ if __name__ == '__main__':
         try:
             (Path(tempfile.gettempdir())/'RelayHarbor-tun-check.txt').write_text(report,encoding='utf8')
         finally:
-            ctypes.windll.user32.MessageBoxW(0,report,'RelayHarbor · TUN 隔离验收',0x10 if 'FAIL' in report else 0x40)
+            ctypes.windll.user32.MessageBoxW(0,report,'RelayHarbor · 单核 TUN 验收',0x10 if 'FAIL' in report else 0x40)
     else:
         package = (Path(__file__).resolve().parent.parent if args.preflight
                    else Path(os.environ['RH_STANDALONE_PACKAGE']).resolve())

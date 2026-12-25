@@ -18,16 +18,60 @@ CHANGES = {'select', 'set_front', 'switch', 'sub_switch', 'set_mode', 'mode',
            'residential_set', 'set_residential', 'residential_mode', 'set_residential_mode'}
 
 
-def baseline():
+def baseline(sealed):
     """Only called before connecting. A live tunnel never falls back to this path."""
     with closing(http.client.HTTPSConnection(dashboard_probe.IP_HOST, timeout=3,
                                      context=https_trust.client_context())) as conn:
+        # Only an already established, pre-takeover TLS connection may finish
+        # after activation. Never open a replacement over the new route.
+        conn.auto_open = False
+        if sealed.is_set():
+            raise TimeoutError()
+        conn.connect()
+        if sealed.is_set():
+            raise TimeoutError()
         conn.request('GET', '/json', headers={'User-Agent': 'RelayHarbor/1.0',
                      'Accept-Encoding': 'identity', 'Connection': 'close'})
         with conn.getresponse() as response:
             if response.status != 200 or response.getheader('Content-Encoding', 'identity') != 'identity':
                 raise ValueError()
             return dict(dashboard_probe.parse_ip(response.read(8193)), status='ok', at=time.strftime('%H:%M:%S'))
+
+
+class OpeningProbe:
+    """One direct observation per connect. The worker never writes session state."""
+    def __init__(self):
+        self.sealed = threading.Event()
+        self.pending = {'status': 'pending'}
+        self.started = time.monotonic()
+        self.finished = None
+        self.done = threading.Event()
+        self.value = None
+        try:
+            threading.Thread(target=self._sample, daemon=True, name='ip-opening').start()
+        except RuntimeError:
+            self.value = {'status': 'failed'}
+            self.finished = time.monotonic()
+            self.done.set()
+
+    def _sample(self):
+        try:
+            self.value = baseline(self.sealed)
+        except TimeoutError:
+            self.value = {'status': 'timeout'}
+        except Exception:
+            self.value = {'status': 'failed'}
+        finally:
+            self.finished = time.monotonic()
+            self.done.set()
+
+    def poll(self):
+        if self.done.is_set() and self.finished - self.started < 3.5:
+            return self.value
+        if time.monotonic() - self.started >= 3.5:
+            self.sealed.set()
+            return {'status': 'timeout'}
+        return self.pending
 
 
 def current(s):
@@ -72,6 +116,7 @@ class Abort(Exception):
 
 class Watch:
     def __init__(self):
+        self.opening = None
         self.auto_ip = self.nodes = self.subs = False
         self.origin = self.previous = self.last = self.route = None
         self.query_due = False
@@ -101,8 +146,31 @@ class Watch:
         if auto_ip != self.auto_ip:
             self.query_due = auto_ip
         if not auto_ip:
+            self.cancel_opening()
             self.origin = self.previous = self.last = None
         self.auto_ip = auto_ip
+
+    def seal_opening(self):
+        if self.opening is not None:
+            self.opening.sealed.set()
+
+    def cancel_opening(self):
+        self.seal_opening()
+        self.opening = None
+
+    def _collect_opening(self, s):
+        task = self.opening
+        if task is None or self.origin is not task.pending:
+            return
+        value = task.poll()
+        if value is task.pending:
+            return
+        self.origin = value
+        if self.previous is task.pending:
+            self.previous = value
+        self.opening = None
+        s._diag.log.emit('ip.before', action='connect', status=value.get('status'),
+                         ms=round(1000 * ((task.finished or time.monotonic()) - task.started)))
 
     def view(self):
         return dict(origin=self.origin, previous=self.previous, automatic=self.auto_ip,
@@ -114,19 +182,20 @@ class Watch:
         if not self.auto_ip:
             return None
         opening = action == 'connect' and not s.connected and s.model is not None
-        if not opening and not (s.connected and action in CHANGES):
+        if opening:
+            self.cancel_opening()
+            self.opening = OpeningProbe()
+            return self.opening.pending
+        if not (s.connected and action in CHANGES):
             return None
-        route = s._dashboard_route(s._group_rows()) if not opening else None
+        route = s._dashboard_route(s._group_rows())
         done = threading.Event()
         result = {}
 
         def sample():
             try:
-                if opening:
-                    value = baseline()
-                else:
-                    value = dashboard_probe.probe('ip', route[0], route[1],
-                        lambda port, domain: s._atlas_identify(route, port, domain))
+                value = dashboard_probe.probe('ip', route[0], route[1],
+                    lambda port, domain: s._atlas_identify(route, port, domain))
                 result.update(value)
             except Exception:
                 result['status'] = 'failed'
@@ -146,6 +215,7 @@ class Watch:
         with s._lock:
             new = identity(s) if self.auto_ip or self.nodes else None
             if new is None:
+                self.cancel_opening()
                 if self.route is not None:
                     self.reset()
                 self.route = self.origin = self.previous = self.last = None
@@ -183,6 +253,7 @@ class Watch:
                         self.last = ip
                     elif not ip and self.last:
                         result.setdefault('dashboard', {})['ip'] = self.last
+            self._collect_opening(s)
             result['watch'] = self.view()
         return result
 

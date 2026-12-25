@@ -163,14 +163,15 @@ namespace RelayHarbor.Standalone {
         org.ToolTip=null;
         if(previous!=null){
             bool ok=previous.status=="ok"&&!String.IsNullOrEmpty(previous.address);
-            string context=ok?(previous.location??""):"未取得";
+            bool waiting=previous.status=="pending";
+            string context=ok?(previous.location??""):waiting?"查询中":"未取得";
             string beforeIP=ok&&revealedIP!=null?previous.address:context;
             string change=ok&&valid?(previous.address==ip.address?"IP 未变":"IP 已变"):"对比中";
             string provider=org.Text;
-            org.Text=(valid?change+" · ":"")+"之前 "+beforeIP;
+            org.Text=waiting?"正在查询连接前 IP…":ok?(valid?change+" · ":"")+"之前 "+beforeIP:"未取得切换前 IP";
             org.TextTrimming=TextTrimming.CharacterEllipsis;
             org.ToolTip="连接前 · "+(origin!=null&&origin.status=="ok"?
-                (revealedIP!=null?origin.address+"  ":"")+origin.location:"未取得")+
+                (revealedIP!=null?origin.address+"  ":"")+origin.location:origin!=null&&origin.status=="pending"?"查询中":"未取得")+
                 "\n切换前 · "+beforeIP+"  "+previous.at+"\n当前 · "+provider;
         }
         Get<TextBlock>("IPTime").Text=valid?ip.at:automatic?"自动查询":"仅手动查询";
@@ -333,7 +334,7 @@ namespace RelayHarbor.Standalone {
             sp!=null&&sp.applied?"系统代理已接管，断开后恢复原设置。":
             sp!=null&&sp.confirmRequired?"系统代理尚未更改，请核对现有设置。":
             state!=null&&state.tunActive?"TUN 正在接管，断开时将关闭虚拟网卡。":
-            Get<RadioButton>("TakeoverTun").IsChecked==true?"连接需要管理员授权。请先关闭其他 VPN 和系统代理。":
+            Get<RadioButton>("TakeoverTun").IsChecked==true?"首次启用需管理员授权，切换时可能短暂重连。":
 
             system?"连接时启用系统代理，断开时恢复原设置。":
             state!=null&&state.connected?"在应用的 HTTP 或 SOCKS5 代理设置中填入 "+state.address+"，其他应用不受影响。":

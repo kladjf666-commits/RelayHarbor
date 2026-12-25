@@ -4,7 +4,7 @@
 
 | 设备 | 下载 | 安装方式 |
 | --- | --- | --- |
-| Windows x64 | [1.1.1 正式版](https://github.com/kladjf666-commits/RelayHarbor/releases/download/windows-1.1.1/RelayHarbor-1.1.1-Windows-x64.zip) | 解压整个 ZIP，打开 `RelayHarbor.exe` |
+| Windows x64 | [1.2.1 正式版](https://github.com/kladjf666-commits/RelayHarbor/releases/download/windows-1.2.1/RelayHarbor-1.2.1-Windows-x64.zip) | 解压整个 ZIP，打开 `RelayHarbor.exe` |
 | Android 10 及以上 | [1.0.1 手机包](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.0.1/RelayHarbor-1.0.1-arm64-v8a.apk) · [x86_64 模拟器包](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.0.1/RelayHarbor-1.0.1-x86_64.apk) | 同签名旧版可直接覆盖安装 |
 | macOS 13 及以上 · Apple Silicon | [Mac1.0 正式版](https://github.com/kladjf666-commits/RelayHarbor/releases/download/mac-1.0/RelayHarbor-1.0-macOS-arm64.zip) | 安装 Apple 命令行工具，解压后将 RelayHarbor.app 放入「应用程序」。本地签名，未公证。 |
 
@@ -51,6 +51,10 @@ HTTP 代理也可以访问 HTTPS 网站。只有住宅代理的**入口本身支
 
 Firefox 按个人配置绑定。先完全退出 Firefox，再选择含 `prefs.js` 的配置目录。应用分流只约束客户端能接收并识别的流量。程序绕过代理、使用其他进程联网或代理断开时，系统仍可能直接联网。
 
+## Windows 软件更新
+
+启动时直连 GitHub 检查更新，连接后再通过代理检查。可在「设置 → 软件更新」关闭自动检查、手动检查或接收测试版本。发现新版后点右上角「更新」，下载并通过签名校验后再点「重启更新」。1.2 候选版可直接更新到 1.2.1。1.1.1 及更早版本需先手动升级一次。
+
 ## 测速与自动切换
 
 - 「前置节点」只测订阅节点。「住宅全程」包含住宅代理，连接并加载住宅后才能测。绿色、黄色、橙色、红色依次表示延迟升高。
@@ -82,7 +86,7 @@ Firefox 按个人配置绑定。先完全退出 Firefox，再选择含 `prefs.js
 
 **显示已连接，浏览器却没走代理**
 
-先看接管方式。手动代理要在浏览器或应用里填地址。系统代理要完成确认。还要检查浏览器扩展、其他代理软件及订阅里的直连规则。
+先看接管方式。手动代理要在浏览器或应用里填地址。若已有其他代理，请确认是否替换。还要检查浏览器扩展、其他代理软件及订阅里的直连规则。
 
 **出口 IP 正常，部分网站打不开**
 

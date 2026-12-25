@@ -1,12 +1,14 @@
 """Pack the verified portable Windows distribution from a clean build."""
 from pathlib import Path
+import argparse
+import subprocess
 import hashlib
 import json
 import zipfile
 
 HERE = Path(__file__).resolve().parent
 BUILD = HERE.parent / 'build'
-VERSION = '1.1.1'
+VERSION = '1.2.1'
 APP = BUILD / f'RelayHarbor-{VERSION}'
 OUT = BUILD / 'releases' / 'windows' / VERSION / f'RelayHarbor-{VERSION}-Windows-x64.zip'
 
@@ -17,7 +19,7 @@ def pack():
         raise ValueError('Unexpected version')
     paths = {item['path']: item for item in manifest['files']}
     actual = {p.relative_to(APP).as_posix() for p in APP.rglob('*') if p.is_file()}
-    required = {'RelayHarbor.exe', 'RelayHarbor.Tun.exe', 'runtime/python.exe',
+    required = {'RelayHarbor.exe', 'Updater.exe', 'RelayHarbor.Tun.exe', 'runtime/python.exe',
                 'Xray-windows-64.zip', 'VERSION.txt', 'mihomo/mihomo-windows-amd64-v1.exe'}
     if not required <= paths.keys() or actual != set(paths) | {'package.json'}:
         raise ValueError('Incomplete or dirty build')
@@ -44,6 +46,8 @@ def pack():
             if len(data) != item['bytes'] or hashlib.sha256(data).hexdigest() != item['sha256']:
                 raise ValueError('Manifest mismatch: ' + name)
         print(len(paths), 'hashes checked,', len(z.namelist()), 'files')
+    # Never leave an earlier build's signature next to a newly generated ZIP.
+    OUT.with_name(OUT.name + '.sig').unlink(missing_ok=True)
     temp.replace(OUT)
     digest = hashlib.sha256(OUT.read_bytes()).hexdigest()
     (OUT.parent / 'SHA256SUMS.txt').write_bytes(f'{digest}  {OUT.name}\n'.encode('ascii'))
@@ -51,4 +55,10 @@ def pack():
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--sign', action='store_true', help='Sign with the pinned Windows user release key')
+    args = parser.parse_args()
     pack()
+    if args.sign:
+        subprocess.run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'RemoteSigned', '-File', str(HERE / 'sign-update.ps1'),
+                        '-Package', str(OUT)], check=True)

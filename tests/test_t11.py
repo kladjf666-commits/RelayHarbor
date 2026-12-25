@@ -1,4 +1,4 @@
-"""T11 migration, crash recovery, repair entry and 1.1.1 package tests."""
+"""T11 migration, crash recovery, repair entry and 1.2.1 package tests."""
 import copy
 from contextlib import contextmanager
 import json
@@ -792,14 +792,14 @@ class WindowsT11Tests(unittest.TestCase):
     @unittest.skipUnless(os.name == 'nt' and t05.PACKAGE.is_dir()
                          and (t05.PACKAGE / 'package.json').is_file()
                          and (t05.PACKAGE / 'mihomo' / 'mihomo-windows-amd64-v1.exe').is_file(),
-                         'T11 1.1.1 Windows package required')
+                         'T11 1.2.1 Windows package required')
     def test_windows_packaged_manifest_outside_repo_and_protocol(self):
         import hashlib
         import shutil
         package = t05.PACKAGE.resolve()
         manifest = json.loads((package / 'package.json').read_text(encoding='utf-8-sig'))
         self.assertEqual(manifest['name'], 'RelayHarbor')
-        version = '1.1.1'
+        version = '1.2.1'
         self.assertEqual(manifest['version'], version)
         core = manifest['core']
         self.assertEqual(core['version'], 'v1.19.35')

@@ -1,6 +1,6 @@
 # macOS 与 Android 对齐 Windows 1.0 的开发任务
 
-先读 [Windows 操作说明](../windows/README.md)，按下表核对当前平台的实际行为。只实现缺失部分。现有 Android 0.3.3 继续使用 VpnService，Mac 独立版在 macos/standalone 中开发。**本轮不发布 macOS，也不把未完成对齐的 Android 标成 1.0。**
+本页保留 Windows 1.0 对齐时的验收清单，当前平台版本见 [下载页](../README.md)。后续改动请先读 [Windows 操作说明](../windows/README.md) 和各平台的开发说明。
 
 ## 两端共同的验收标准
 
@@ -28,6 +28,8 @@
 4. 用同签名覆盖升级 0.3.3。分别测 Android 10、当前系统、ARM64 真机、x86_64 模拟器、VPN 被替换、切换 Wi-Fi 与蜂窝、休眠和进程回收。测试命令见 [构建与测试](../android/BUILD.md)。
 
 ## macOS agent
+
+TUN 使用一个自有的 Mihomo 处理虚拟网卡、订阅、选路与规则。禁止沿用旧 Windows 版的双 Mihomo 回环转发。权限助手可以管理进程和路由，不能再创建一个收包内核。Windows 可按需使用 Xray 处理 HTTP 住宅，macOS 沿用单 Mihomo。权限足够时，通过同一认证控制器切换 TUN，在每次重载、回滚中保留网卡参数。若平台需要重启提权，先取得授权，再停旧核、启动唯一新核。对照 [Windows 验收方法](tun-validation.md) 测 PID、连接、路由恢复，macOS 的权限机制单独实现。
 
 1. 从 [独立版目录](../macos/standalone/) 开始。先完成本地 YAML 导入、独立 Mihomo 启停、节点选择和 A → B → A 回环验证。仅管理自有进程。默认只监听回环，关闭窗口保留菜单栏，完全退出清理进程。
 2. 使用原生界面，凭据存 Keychain。分别核验 arm64 与 x86_64 的 Mihomo 和 Xray。再实现订阅、地图、测速、住宅及自动切换。旧版按 [迁移清单](../macos/legacy/README.md) 只读预览，确认后迁移。不得改动其他客户端。

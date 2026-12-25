@@ -584,27 +584,34 @@ class CoreHost:
         try:
             self._create_instance()
             self._write_instance('starting')
-            job = _new_job()
-            self._job = job
-            log_path = self._directory / 'core.log'
-            try:
-                with log_path.open('xb') as log:
-                    proc = subprocess.Popen(
-                        [str(info.path), '-d', str(self._directory), '-f', str(self._config_path)],
-                        cwd=str(self._directory), stdin=subprocess.DEVNULL, stdout=log,
-                        stderr=subprocess.STDOUT, creationflags=_creationflags(), close_fds=True)
-            except OSError as exc:
-                raise CoreLaunchError('无法启动内核进程。') from exc
-            self._proc = proc
-            self._last_pid = proc.pid
-            try:
-                _assign_job(job, proc)
-            except JobObjectError:
-                code = proc.poll()
-                if code is not None:
-                    self._exit_code = code
-                    raise CoreExited(code, log_tail=self._log_tail())
-                raise
+            launcher = getattr(self, 'tun_launcher', None)
+            if launcher is not None:
+                # The elevated owner holds its own kill-on-close job. PID and
+                # listener checks always refer to Mihomo, not the supervisor.
+                self._proc = launcher.spawn(port, self._control_port, self._control_secret)
+                self._last_pid = self._proc.pid
+            else:
+                job = _new_job()
+                self._job = job
+                log_path = self._directory / 'core.log'
+                try:
+                    with log_path.open('xb') as log:
+                        proc = subprocess.Popen(
+                            [str(info.path), '-d', str(self._directory), '-f', str(self._config_path)],
+                            cwd=str(self._directory), stdin=subprocess.DEVNULL, stdout=log,
+                            stderr=subprocess.STDOUT, creationflags=_creationflags(), close_fds=True)
+                except OSError as exc:
+                    raise CoreLaunchError('无法启动内核进程。') from exc
+                self._proc = proc
+                self._last_pid = proc.pid
+                try:
+                    _assign_job(job, proc)
+                except JobObjectError:
+                    code = proc.poll()
+                    if code is not None:
+                        self._exit_code = code
+                        raise CoreExited(code, log_tail=self._log_tail())
+                    raise
             self._write_instance('starting')
             self._wait_ready(port)
             self._write_instance('running')

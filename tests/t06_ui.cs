@@ -95,7 +95,7 @@ class TestT06 {
     [STAThread]
     static void Main(string[] args) {
         root = args[0];
-        bin = args.Length > 1 ? args[1] : Path.Combine(root, "RelayHarbor-1.1.1");
+        bin = args.Length > 1 ? args[1] : Path.Combine(root, "RelayHarbor-1.2.1");
         try {
             var packaged = System.Reflection.Assembly.Load(File.ReadAllBytes(Path.Combine(bin,"RelayHarbor.exe")));
             AppDomain.CurrentDomain.AssemblyResolve += delegate(object sender, ResolveEventArgs e) {
