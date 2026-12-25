@@ -276,6 +276,78 @@ func runSession(_ store: Store, _ receipt: URL, allowTunnel: Bool) throws {
     }
 }
 
+// launchd owns the rendezvous socket. Only the approved, signed GUI can
+// nominate its own backend. Never accept a path or a command line here.
+func checkClient(_ fd: Int32, user: uid_t, hash: String) throws {
+    var uid: uid_t = 0, gid: gid_t = 0
+    var token = audit_token_t()
+    var length = socklen_t(MemoryLayout.size(ofValue: token))
+    guard getpeereid(fd, &uid, &gid) == 0, user == uid, user != 0,
+          getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &length) == 0,
+          length == MemoryLayout.size(ofValue: token),
+          hash.range(of: "^[a-f0-9]{40}$", options: .regularExpression) != nil else { throw Failure.access }
+    let attrs = [kSecGuestAttributeAudit as String: Data(bytes: &token, count: Int(length))]
+    var guest: SecCode?
+    var requirement: SecRequirement?
+    let rule = "identifier \"io.relayharbor.standalone\" and cdhash H\"\(hash)\""
+    guard SecCodeCopyGuestWithAttributes(nil, attrs as CFDictionary, [], &guest) == errSecSuccess,
+          let guest, SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess,
+          let requirement, SecCodeCheckValidity(guest, [], requirement) == errSecSuccess else { throw Failure.access }
+}
+
+func rendezvous(_ listener: Int32, user: uid_t, hash: String) throws {
+    let fd = accept(listener, nil, nil)
+    guard fd >= 0 else { throw Failure.access }
+    defer { close(fd) }
+    guard fcntl(fd, F_SETFL, 0) == 0 else { throw Failure.access }
+    try checkClient(fd, user: user, hash: hash)
+    var timeout = timeval(tv_sec: 3, tv_usec: 0)
+    var frame = [UInt8](repeating: 0, count: 12)
+    guard setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout.size(ofValue: timeout))) == 0,
+          recv(fd, &frame, 12, MSG_WAITALL) == 12,
+          let token = String(bytes: frame.dropFirst(4), encoding: .ascii),
+          token.range(of: "^[a-z0-9_]{8}$", options: .regularExpression) != nil else { throw Failure.invalid }
+    let pid = frame.prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+    try connectBackend("/tmp/tmp" + token + "/control", pid_t(bitPattern: pid), user)
+    var ack: UInt8 = 1
+    _ = write(fd, &ack, 1)
+}
+
+func runDaemon(_ store: Store, _ receipt: URL, user: uid_t, hash: String) throws {
+    #if FIXTURE
+    guard geteuid() != 0, user == getuid() else { throw Failure.access }
+    #else
+    guard geteuid() == 0, user != 0 else { throw Failure.access }
+    #endif
+    let sockets = UnsafeMutablePointer<UnsafeMutablePointer<Int32>>.allocate(capacity: 1)
+    defer { sockets.deallocate() }
+    var count = 0
+    guard launch_activate_socket("Control", sockets, &count) == 0 else { throw Failure.access }
+    defer { free(sockets.pointee) }
+    guard count == 1 else { throw Failure.access }
+    let listener = sockets.pointee.pointee
+    guard fcntl(listener, F_SETFD, FD_CLOEXEC) == 0 else { throw Failure.access }
+    // Leave the socket with launchd after a short idle timeout. Served
+    // sessions are serialized so they can never overwrite each other's lease.
+    while true {
+        var wait = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+        guard poll(&wait, 1, 15000) == 1, wait.revents == POLLIN else { return }
+        do { try rendezvous(listener, user: user, hash: hash) }
+        catch { continue }
+        do {
+            if FileManager.default.fileExists(atPath: receipt.path) {
+                try Session(store: store, receipt: receipt).restore()
+            }
+            try runSession(store, receipt, allowTunnel: true)
+        } catch Failure.conflict { try? respond("PAC") }
+          catch Failure.invalid { try? respond("EMPTY") }
+          catch {}
+        let null = open("/dev/null", O_RDWR)
+        guard null >= 0, dup2(null, STDIN_FILENO) >= 0, dup2(null, STDOUT_FILENO) >= 0 else { return }
+        close(null)
+    }
+}
+
 umask(0o077)
 signal(SIGPIPE, SIG_IGN)
 let args = CommandLine.arguments
@@ -287,10 +359,19 @@ do {
     #if FIXTURE
     let store: Store = FixtureStore(root.appendingPathComponent("fixture.plist"))
     #else
-    let store: Store = try NetworkStore(writable: command == "serve" || command == "serve-tun" || command == "repair")
+    let store: Store = try NetworkStore(writable: command == "serve" || command == "serve-tun" || command == "repair" || command == "daemon")
     #endif
     let session = Session(store: store, receipt: journal)
-    if command == "inspect" {
+    #if FIXTURE
+    if command == "fixture-session", args.count == 3 {
+        try rendezvous(STDIN_FILENO, user: getuid(), hash: args[2])
+        try runSession(store, root.appendingPathComponent("lease.plist"), allowTunnel: false)
+        exit(0)
+    }
+    #endif
+    if command == "daemon", args.count == 4, let uid = uid_t(args[2]) {
+        try runDaemon(store, root.appendingPathComponent("lease.plist"), user: uid, hash: args[3])
+    } else if command == "inspect" {
         print(try store.snapshot().count)
     } else if command == "verify", args.count == 3 {
         guard let plan = try PropertyListSerialization.propertyList(

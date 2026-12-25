@@ -28,7 +28,7 @@
 | --- | --- | --- |
 | Windows x64 | [1.2.1 · ZIP](https://github.com/kladjf666-commits/RelayHarbor/releases/download/windows-1.2.1/RelayHarbor-1.2.1-Windows-x64.zip) | 完整解压到独立文件夹，双击 `RelayHarbor.exe`。请保留同目录下的组件。 |
 | Android 10 及以上 | [1.0.1 · ARM64 手机](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.0.1/RelayHarbor-1.0.1-arm64-v8a.apk) · [x86_64 模拟器](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.0.1/RelayHarbor-1.0.1-x86_64.apk) | 安装对应的 APK。升级时直接覆盖安装，卸载会清除加密设置。 |
-| macOS 13 及以上 · Apple Silicon | [Mac 1.0 · ZIP](https://github.com/kladjf666-commits/RelayHarbor/releases/download/mac-1.0/RelayHarbor-1.0-macOS-arm64.zip) | 需安装 Apple 命令行工具。核对校验值后解压，将应用放入「应用程序」。此版采用本地签名，未经 Apple 公证，详见 [Mac 安装说明](macos/README.md)。 |
+| macOS 13 及以上 · Apple Silicon | [Mac 1.0.1 · ZIP](https://github.com/kladjf666-commits/RelayHarbor/releases/download/mac-1.0.1/RelayHarbor-1.0.1-macOS-arm64.zip) | 需安装 Apple 命令行工具。核对[校验值](macos/docs/validation-1.0.1.md)后解压，在原位置替换应用。此版采用本地签名，未经 Apple 公证，详见 [Mac 安装说明](macos/README.md)。 |
 
 [所有发行包和校验值](https://github.com/kladjf666-commits/RelayHarbor/releases) · [从旧版本升级](#升级与退出) · [自动联网说明](#自动化与隐私)
 
@@ -63,7 +63,7 @@
 
 普通模式下，「规则」按订阅决定直连、代理或拒绝。「全局」适合让接管的公网请求统一走所选节点。「直连」让请求从原网络发出。
 
-Windows 的 TUN 和订阅规则由同一个 Mihomo 处理。首次从普通连接切入 TUN 需要授权并短暂重连。Windows 保留系统 DNS，部分查询可能沿用原网络。Mac 进出 TUN 会重启内核，默认接管 DNS，详见 [Mac 接管与恢复](macos/README.md#系统代理和-tun)。
+Windows 的 TUN 和订阅规则由同一个 Mihomo 处理。首次从普通连接切入 TUN 需要授权并短暂重连。Windows 保留系统 DNS，部分查询可能沿用原网络。Mac 的系统代理和 TUN 共用按需启动的网络助手。首次安装或更新助手时需管理员授权。Mac 进出 TUN 会重启内核，默认接管 DNS，详见 [Mac 接管与恢复](macos/README.md#系统代理和-tun)。
 
 ### 4. 在目标应用里确认
 

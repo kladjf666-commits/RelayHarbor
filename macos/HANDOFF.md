@@ -1,4 +1,29 @@
-# RelayHarbor Mac1.0 交接
+# Mac1.0.1 正式版 · 构建 19
+
+发布标签 `mac-1.0.1`。[构建与测试](BUILD.md)使用本机临时签名和加固运行时，详见[验收记录](docs/validation-1.0.1.md)。
+
+- 带 TUN 的完整构建在首次接管时安装 [网络助手](standalone/system_proxy.swift)，通过 launchd 按需运行。管理员脚本只负责安装。主程序通过 [本机套接字](standalone/HelperChannel.swift) 发送自身后台 PID 与临时通道标识。助手检查对端用户、内核审计令牌、应用标识和安装时固定的 CDHash，然后回连同用户、同 PID 的后台。助手仅操作回环代理和原有 TUN 租约，不持有订阅、口令或用户提供的执行路径。切换用户、升级或重签后首次接管可能再次请求授权。手动代理不安装助手。
+- 保留单 Mihomo TUN 和原有睡眠前释放策略。唤醒回调只标记网络变化，交由正常轮询处理。旧版开盖延迟期间可见登录窗口显示重配置超时，授权脚本在整个连接期间参与窗口服务事件处理，无法仅凭日志判定单一原因。
+- [测试](standalone/test_service.py) 覆盖拒绝授权、签名不匹配、客户端重开、断开与异常退出、用户级 launchd 按需再启动。macOS 27 arm64 上共 102 项通过（网络 50、服务 4、自动化 10、更新 5、客户端 33）。已在实机安装系统级助手，核验系统代理和内核监听。用户确认重复授权与开盖延迟均已解决。尚未独立验证整机重启及其他 macOS 版本。
+
+## 移除网络助手
+
+故障恢复时先在原网络位置用应用恢复代理，保留恢复记录。要移除已安装的助手，先断开并完全退出应用，确认没有未恢复的代理。执行下方命令，若仍有租约则停止，不要删除记录。移除后再次接管会请求安装。
+
+```sh
+sudo /bin/sh -eu <<'REMOVE'
+name=io.relayharbor.standalone.network
+dir=/Library/PrivilegedHelperTools/$name
+test ! -e "$dir/lease.plist"
+if /bin/launchctl print "system/$name" >/dev/null 2>&1; then
+    /bin/launchctl bootout "system/$name"
+fi
+/bin/rm -f "/Library/LaunchDaemons/$name.plist" "$dir/system-proxy" "$dir/tun-lease"
+/bin/rmdir "$dir"
+REMOVE
+```
+
+# RelayHarbor Mac1.0 交接（历史）
 
 正式版标签 `mac-1.0`，构建号 18。保留已验证的单 Mihomo TUN。参见[发布构建](BUILD.md)、[使用说明](README.md)、[验收记录](docs/validation-1.0.md)和[更新模块](standalone/app_updates.py)。下方为历史开发记录。
 

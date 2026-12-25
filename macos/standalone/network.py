@@ -1,5 +1,8 @@
 """Session-scoped macOS network changes. Test-key sessions never request system permissions."""
 import base64
+import json
+import plistlib
+import stat
 import ctypes
 import ipaddress
 import struct
@@ -162,11 +165,120 @@ def privileged_command(core, channel):
     return '\n'.join(lines)
 
 
+LABEL = 'io.relayharbor.standalone.network'
+SERVICE_SOCKET = '/private/var/run/' + LABEL + '.sock'
+SERVICE_DIR = Path('/Library/PrivilegedHelperTools') / LABEL
+SERVICE_PLIST = Path('/Library/LaunchDaemons') / (LABEL + '.plist')
+
+
+def service_definition():
+    app = HERE.parents[1]
+    result = subprocess.run(['/usr/bin/codesign', '-dvvv', app], capture_output=True, text=True,
+                            env=ENV, timeout=5)
+    match = re.search(r'^CDHash=([0-9a-f]{40})$', result.stderr, re.M)
+    if result.returncode or not match or os.getuid() == 0:
+        raise CoreError('无法核验 RelayHarbor 应用签名。')
+    return dict(Label=LABEL, AssociatedBundleIdentifiers=['io.relayharbor.standalone'],
+                ProgramArguments=[str(SERVICE_DIR / 'system-proxy'), 'daemon',
+                                  str(os.getuid()), match[1]],
+                WorkingDirectory=str(SERVICE_DIR), ProcessType='Background',
+                Sockets=dict(Control=dict(SockPathName=SERVICE_SOCKET, SockPathMode=0o666)))
+
+
+def installed(definition):
+    try:
+        return (SERVICE_PLIST.lstat().st_uid == 0 and not SERVICE_PLIST.is_symlink() and
+                plistlib.loads(SERVICE_PLIST.read_bytes()) == definition)
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return False
+
+
+def wait_for_socket():
+    # launchctl bootstrap can return before launchd renames the socket.
+    for _ in range(50):
+        try:
+            info = os.lstat(SERVICE_SOCKET)
+            if stat.S_ISSOCK(info.st_mode) and info.st_uid == 0:
+                return
+            break
+        except FileNotFoundError:
+            time.sleep(.1)
+    raise CoreError('网络助手未启动，请在系统设置的登录项与扩展中允许 RelayHarbor 在后台运行。')
+
+
+def installation_command(definition):
+    # No paths, proxy settings or shell fragments from the backend protocol.
+    # Stage and verify both executables in a private, root-owned directory.
+    encoded = base64.b64encode(plistlib.dumps(definition)).decode('ascii')
+    lines = ['set -eu', 'umask 077', 'export PATH=' + PATH,
+             f'target={SERVICE_DIR}', f'plist={SERVICE_PLIST}',
+             'stage=$(/usr/bin/mktemp -d /Library/PrivilegedHelperTools/.relayharbor.XXXXXXXX)',
+             """trap '/bin/rm -rf -- "$stage"' EXIT""",
+             '[ ! -L "$target" ] && [ ! -L "$plist" ] || exit 1',
+             '[ ! -e "$target/lease.plist" ] || exit 1']
+    for name, digest in [('system-proxy', PROXY_SHA), ('tun-lease', LEASE_SHA)]:
+        if not re.fullmatch('[a-f0-9]{64}', digest):
+            raise CoreError('接管组件校验信息缺失。')
+        lines += [f'/bin/cat < {shlex.quote(str(HERE / name))} > "$stage/{name}"',
+                  f'actual=$(/usr/bin/shasum -a 256 "$stage/{name}")',
+                  f'[ "${{actual%% *}}" = "{digest}" ]',
+                  f'/bin/chmod 700 "$stage/{name}"']
+    lines += [f"echo {encoded} | /usr/bin/base64 -D > \"$stage/service.plist\"",
+              '/usr/bin/plutil -lint "$stage/service.plist" >/dev/null',
+              '/bin/chmod 644 "$stage/service.plist"',
+              f'if /bin/launchctl print system/{LABEL} >/dev/null 2>&1; then /bin/launchctl bootout system/{LABEL}; fi',
+              '[ ! -e "$target" ] || /bin/mv "$target" "$stage/previous"',
+              '[ ! -e "$plist" ] || /bin/mv "$plist" "$stage/previous.plist"',
+              'if /bin/mkdir -m 700 "$target" && /bin/mv "$stage/system-proxy" "$stage/tun-lease" "$target/" &&',
+              '   /bin/mv "$stage/service.plist" "$plist" && /bin/launchctl bootstrap system "$plist"; then exit 0; fi',
+              '/bin/rm -f "$plist" "$target/system-proxy" "$target/tun-lease"',
+              '/bin/rmdir "$target" || true',
+              '[ ! -d "$stage/previous" ] || /bin/mv "$stage/previous" "$target"',
+              'if [ -f "$stage/previous.plist" ]; then /bin/mv "$stage/previous.plist" "$plist"; /bin/launchctl bootstrap system "$plist"; fi',
+              'exit 1']
+    return '\n'.join(lines)
+
+
+class ServiceSession:
+    """The authenticated socket is the lease. No persistent GUI scripting process."""
+    def __init__(self, token):
+        self.channel = None
+        self.deadline = time.monotonic() + 10
+        print(json.dumps({'networkHelper': token}), flush=True)
+
+    def poll(self):
+        if self.channel is None:
+            return 1 if time.monotonic() >= self.deadline else None
+        if self.channel.fileno() < 0:
+            return 1
+        return 1 if select.select([self.channel], [], [], 0)[0] else None
+
+
 def authorize_proxy(channel, core):
-    return subprocess.Popen(['/usr/bin/osascript', '-e', 'on run argv',
-                             '-e', 'do shell script (item 1 of argv) with administrator privileges',
-                             '-e', 'end run', privileged_command(core, channel)],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, **QUIET)
+    if core is None:
+        return subprocess.Popen(['/usr/bin/osascript', '-e', 'on run argv',
+                                 '-e', 'do shell script (item 1 of argv) with administrator privileges',
+                                 '-e', 'end run', privileged_command(None, channel)],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, **QUIET)
+    match = re.fullmatch(r'/tmp/tmp([a-z0-9_]{8})/control', channel)
+    if not match or core.digest != CORE_SHA or core.binary != HERE / 'mihomo':
+        raise CoreError('接管内核或控制通道校验失败。')
+    definition = service_definition()
+    if not installed(definition):
+        if subprocess.call(['/usr/bin/codesign', '--verify', '--strict', HERE.parents[1]], **QUIET):
+            raise CoreError('应用文件验证失败，未安装助手。')
+        try:
+            subprocess.run(['/usr/bin/osascript', '-e', 'on run argv',
+                            '-e', 'do shell script (item 1 of argv) with administrator privileges '
+                            'with prompt "RelayHarbor 需要安装或更新系统代理与 TUN 网络助手。"',
+                            '-e', 'end run', installation_command(definition)], timeout=120,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, check=True, **QUIET)
+        except subprocess.SubprocessError:
+            raise CoreError('网络助手安装已取消或失败。请检查系统设置中的后台项目。') from None
+        if not installed(definition):
+            raise CoreError('网络助手未就绪，请检查系统设置中的后台项目。')
+    wait_for_socket()
+    return ServiceSession(match[1])
 
 
 def root_peer(sock):
@@ -253,7 +365,7 @@ class Network:
             except OSError:
                 pass
             self.proxy_socket.close()
-        if self.proxy_agent:
+        if self.proxy_agent and not isinstance(self.proxy_agent, ServiceSession):
             try:
                 self.proxy_agent.wait(timeout=4)
             except subprocess.TimeoutExpired:
@@ -266,7 +378,7 @@ class Network:
             if (not self.proxy_agent or self.proxy_agent.poll() is not None or
                     select.select([self.proxy_socket], [], [], 0)[0]):
                 self.shutdown()
-                with tempfile.TemporaryDirectory(dir='/tmp') as folder, socket.socket(socket.AF_UNIX) as server:
+                with tempfile.TemporaryDirectory(prefix='tmp', dir='/tmp') as folder, socket.socket(socket.AF_UNIX) as server:
                     path = folder + '/control'
                     server.bind(path)
                     server.listen(1)
@@ -275,6 +387,8 @@ class Network:
                     self.proxy_socket, _ = server.accept()
                     if not root_peer(self.proxy_socket):
                         raise CoreError('无法核验网络助手。')
+                    if isinstance(self.proxy_agent, ServiceSession):
+                        self.proxy_agent.channel = self.proxy_socket
                     self.proxy_socket.settimeout(7)
                     self.proxy_reader = self.proxy_socket.makefile('rb')
             self.agent = self.proxy_agent

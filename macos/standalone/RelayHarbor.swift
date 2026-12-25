@@ -906,8 +906,8 @@ private struct HarborView: View {
             LabeledContent("关闭窗口", value: "保留菜单栏入口与当前连接")
             LabeledContent("接管方式", value: state.takeoverTitle)
             Text(!state.networkAvailable ? "当前会话未启用系统接管。" :
-                 state.tunLab ? (state.helperReady ? "网络助手已授权，完全退出时关闭。" :
-                 "系统代理与 TUN 共用首次授权，完全退出时关闭助手。") :
+                 state.tunLab ? (state.helperReady ? "网络助手已连接，退出应用后恢复网络设置。" :
+                 "系统代理与 TUN 共用按需启动的网络助手。首次安装或更新助手时需要管理员授权。") :
                  "系统代理首次接管需要系统授权。此版本未开放 TUN。")
                 .foregroundStyle(.secondary)
             Divider()
@@ -1130,7 +1130,8 @@ final class HarborApplication: NSObject, NSApplicationDelegate, NSWindowDelegate
             model.stopForSleep()
         }
     }
-    @objc private func waking() { model.networkChanged(); model.send("status") }
+    // The regular poll consumes this flag. Keep wake callbacks free of IPC.
+    @objc private func waking() { model.networkChanged() }
     @objc private func disconnect() { model.send("disconnect") }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {

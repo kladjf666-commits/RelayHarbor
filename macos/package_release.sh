@@ -2,7 +2,7 @@
 # Archive an already tested app, then verify the exact bytes extracted from the ZIP.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-app="${1:-build/acceptance/macos/1.0/RelayHarbor.app}"
+app="${1:-build/acceptance/macos/1.0.1.noindex/RelayHarbor.app}"
 plist="$app/Contents/Info.plist"
 version="$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$plist")"
 [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ && "$(basename "$app")" == RelayHarbor.app ]]
