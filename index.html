@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>为什么需要静态 IP？AI 工具的固定出口方案 · RelayHarbor</title>
+<meta name="description" content="用 RelayHarbor 把订阅节点和静态代理串起来。切换前置，观察 AI 服务看到的出口地址，再用客户端验证浏览器和代码助手的实际线路。">
+<meta name="theme-color" content="#fbfaf6">
+<meta property="og:title" content="AI 工具的固定出口方案 · RelayHarbor">
+<meta property="og:description" content="换条更快的线路，保留同一个出口。看看 RelayHarbor 如何为浏览器和代码助手选路。">
+<meta property="og:image" content="https://kladjf666-commits.github.io/RelayHarbor/site/harbor.png">
+<link rel="icon" type="image/png" href="assets/RelayHarbor-Beacon.png">
+<link rel="stylesheet" href="site/style.css">
+<script src="site/guide.js" defer></script>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+<symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+<symbol id="down" viewBox="0 0 24 24"><path d="M12 3v17m-7-7 7 7 7-7"/></symbol>
+<symbol id="out" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></symbol>
+<symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+<symbol id="calc" viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="3"/><path d="M8 7h8M8 12h.1m4 0h.1m4 0h.1M8 17h.1m4 0h.1m4 0h.1"/></symbol>
+<symbol id="route" viewBox="0 0 24 24"><circle cx="5" cy="18" r="3"/><circle cx="19" cy="6" r="3"/><path d="M8 18h10a3 3 0 0 0 0-6H6a3 3 0 0 1 0-6h10"/></symbol>
+<symbol id="device" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="13" rx="2"/><path d="M2 20h20M10 14h4"/></symbol>
+<symbol id="server" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.1M7 17.5h.1M12 6.5h5M12 17.5h5"/></symbol>
+<symbol id="pin" viewBox="0 0 24 24"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></symbol>
+<symbol id="world" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M2 12h20"/></symbol>
+<symbol id="menu" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></symbol>
+<symbol id="reset" viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 1 7"/></symbol>
+<symbol id="gh" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .7a11.6 11.6 0 0 0-3.67 22.61c.58.11.79-.25.79-.56v-2.17c-3.23.7-3.91-1.36-3.91-1.36-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.71.08-.71 1.17.08 1.78 1.19 1.78 1.19 1.04 1.77 2.71 1.26 3.38.96.11-.75.41-1.26.74-1.55-2.57-.29-5.28-1.29-5.28-5.73 0-1.27.45-2.3 1.19-3.12-.12-.3-.52-1.48.11-3.09 0 0 .98-.31 3.19 1.19a11.1 11.1 0 0 1 5.81 0c2.22-1.5 3.19-1.19 3.19-1.19.63 1.61.23 2.79.11 3.09.74.82 1.19 1.85 1.19 3.12 0 4.45-2.71 5.43-5.29 5.72.42.36.79 1.06.79 2.15v3.2c0 .31.21.68.8.56A11.6 11.6 0 0 0 12 .7Z"/></symbol>
+</svg>
+<header>
+<div class="wrap bar">
+<a class="brand" href="#intro"><img src="assets/RelayHarbor-Beacon.png" alt="" width="38" height="38">RelayHarbor</a>
+<nav id="nav" aria-label="页面导航">
+<a href="#intro" aria-current="location">方案介绍</a><a href="#demo">线路演示</a><a href="#setup">配置指南</a><a href="#cost">流量与费用</a><a href="#faq">常见问题</a>
+</nav>
+<div class="actions"><a href="https://github.com/kladjf666-commits/RelayHarbor" class="github" aria-label="GitHub 项目"><svg><use href="#gh"/></svg></a><a class="btn small" href="#get"><svg><use href="#download"/></svg>下载客户端</a>
+<button class="menu" aria-label="展开导航" aria-expanded="false" aria-controls="nav"><svg><use href="#menu"/></svg></button></div>
+</div>
+</header>
+<main>
+<section id="intro" class="hero">
+<div class="wrap hero-inner">
+<div class="eyebrow"><i></i> RelayHarbor <span>/</span> AI 工具联网指南</div>
+<h1>为什么需要<br><em>静态 IP</em>？</h1>
+<p>用 ChatGPT 查资料，用 Claude 写代码，节点慢了想换一条，又想保留原来的出口？RelayHarbor 把订阅节点和静态代理串起来，让你换线路时也能用同一个 IP。</p>
+<div class="hero-buttons"><a class="btn" href="#demo">试着换个节点 <svg><use href="#down"/></svg></a><a class="btn flat" href="#setup"><svg><use href="#device"/></svg>看软件界面</a></div>
+</div>
+</section>
+
+<section id="demo" class="wrap section">
+<div class="eyebrow"><i></i> 01　线路演示</div>
+<h2>换了节点，AI 服务看到的 IP 会变吗？</h2>
+<p class="lead">只用订阅时，换节点往往也会换出口。加上静态代理后，订阅节点负责把请求送到代理服务器，这一段叫「前置」。AI 服务看到的来源地址，取决于最后从哪里发出请求。</p>
+<div class="simulation">
+<div class="toolbar">
+<div class="switch" role="group" aria-label="选择出口方案"><button data-mode="single" aria-pressed="false">只用订阅节点</button><button data-mode="fixed" aria-pressed="true">加上静态 IP</button></div>
+<label class="select-label">切换前置节点<select id="node"><option>东京 02</option><option>新加坡 01</option><option>香港 03</option></select></label>
+</div>
+<div class="network" id="network">
+<div class="endpoint"><span class="circle"><svg><use href="#device"/></svg></span><strong>你的设备</strong><small>浏览器或应用</small></div>
+<div class="hop"></div>
+<div class="endpoint front"><span class="circle"><svg><use href="#server"/></svg></span><strong id="node-name">东京 02</strong><small id="node-role">共享前置</small></div>
+<div class="hop" id="extra-hop"></div>
+<div class="endpoint exit" id="fixed"><span class="circle"><svg><use href="#pin"/></svg></span><strong>洛杉矶</strong><small>静态住宅出口</small></div>
+<div class="hop"></div>
+<div class="endpoint website"><span class="circle"><svg><use href="#world"/></svg></span><strong>AI 服务</strong><small>接收对话请求</small></div>
+</div>
+<div class="observation" aria-live="polite" aria-atomic="true">
+<div><span>AI 服务看到的 IP</span><b id="address">203.0.113.28</b></div>
+<p id="explain">试试把东京换成新加坡。只要仍经过同一个静态出口，网站看到的地址就保持不变。</p>
+</div>
+</div>
+<p class="note">交互演示使用文档专用 IP，不查询你的网络。实际结果取决于分流规则和服务商分配的出口。</p>
+<div class="columns">
+<article><h3>哪些使用场景值得固定出口？</h3><p>如果你常在浏览器和代码编辑器之间切换，又经常因延迟更换节点，可以让两个应用共用同一出口。若现有线路稳定，或只偶尔使用 AI，直接用订阅就够了。</p></article>
+<article><h3>静态、住宅、独享有区别</h3><p>静态 IP 指服务商在约定期限内为你保留同一个地址。住宅指网络来源，独享指使用权归你一人。买之前请确认固定的是最终出口、能固定多久、会不会与其他人共享。</p></article>
+</div>
+</section>
+
+<section id="setup" class="wash"><div class="wrap section">
+<div class="eyebrow"><i></i> 02　配置指南</div>
+<h2>在 RelayHarbor 里验证这条线路</h2>
+<p class="lead">以 Windows 版为例，先用浏览器测通一个常用的 AI 服务，再接入自己的静态代理。RelayHarbor 负责选路和诊断，不提供订阅或 IP。点选下面的步骤查看对应界面。</p>
+<div class="walkthrough">
+<div class="steps" role="group" aria-label="切换配置步骤">
+<button aria-pressed="true" data-step="0"><b>1</b><span>选一个可靠的前置<small>导入订阅，选具体节点。保持住宅关闭，选择系统代理并连接，先试着发一条对话。</small></span></button>
+<button aria-pressed="false" data-step="1"><b>2</b><span>填入静态代理<small>打开「住宅 IP → 编辑配置」，按入口协议填入地址、端口和认证信息，保存后开启住宅。</small></span></button>
+<button aria-pressed="false" data-step="2"><b>3</b><span>对照出口和对话结果<small>选「住宅规则」，刷新 IP。换个前置后再查一次，并在原来的 AI 工具中发起新请求。</small></span></button>
+</div>
+<figure><button class="shot" aria-label="放大当前步骤的界面截图"><img id="screen" src="assets/guide/nodes.png" alt="节点页选中东京 02" loading="lazy"><span><svg><use href="#out"/></svg></span></button><figcaption id="caption">节点页 · 选中东京 02，颜色表示延迟</figcaption></figure>
+</div>
+<dialog aria-label="查看界面大图"><button id="close" aria-label="关闭大图">×</button><img id="enlarged" alt=""></dialog>
+<div class="columns">
+<article><h3>浏览器和代码助手怎么接入？</h3><p>浏览器通常跟随系统代理。代码助手或命令行工具如果有独立代理设置，可填入首页「复制地址」得到的本机地址。忽略系统代理的程序可尝试 TUN。桌面端需要按应用分流时请选择系统代理。还要核对应用的单独策略。</p></article>
+<article><h3>怎样判断真的能用？</h3><p>首页可以分别测试 ChatGPT、Claude、Gemini。出口 IP 只代表查询站点，延迟也不代表模型回复速度。再到浏览器发一条消息，在编辑器里试一次补全，确认回复能完整返回。</p></article>
+</div>
+<a class="text-link" href="https://github.com/kladjf666-commits/RelayHarbor#readme">查看完整图文手册 <svg><use href="#out"/></svg></a>
+</div></section>
+
+<section id="cost">
+<div class="wrap section">
+<div class="eyebrow"><i></i> 03　流量与费用</div>
+<h2>共享前置 + 静态 IP，怎么算成本？</h2>
+<p class="lead">有些机场的精品节点出口信誉较好，月费和流量倍率也更高。另一种做法是用低价共享节点做前置，搭配一条价格适中的静态代理。前置只需能稳定连接代理入口，最终出口的信誉取决于静态 IP。</p>
+<p class="lead example">例如，同样用 100 GB，2.5 倍节点扣 250 GB，1 倍共享节点扣 100 GB。组合方案还要加上静态代理的费用。如果它也按流量收费，两边都会计费。</p>
+<details class="estimate"><summary><svg><use href="#calc"/></svg>用自己的套餐算一算</summary>
+<form class="calculator" id="calculator" novalidate>
+<div class="budget">
+<div class="budget-head"><label for="usage">预计每月实际用量</label><span class="input-unit"><input id="usage" type="number" min="0" max="1000000" step="any" value="100" required><span>GB</span></span><button type="reset" class="reset"><svg><use href="#reset"/></svg>恢复示例</button></div>
+<div class="plans">
+<fieldset><legend>单用精品节点</legend>
+<label>节点月费（元）<input id="price-a" type="number" min="0" step="any" value="68" required></label>
+<label>套餐流量（GB）<input id="cap-a" type="number" min="0.01" step="any" value="300" required></label>
+<label>流量倍率<input id="rate-a" type="number" min="0.01" step="any" value="2.5" required></label>
+</fieldset>
+<fieldset><legend>共享前置 + 静态 IP</legend>
+<label>前置月费（元）<input id="price-b" type="number" min="0" step="any" value="12" required></label>
+<label>前置流量（GB）<input id="cap-b" type="number" min="0.01" step="any" value="200" required></label>
+<label>前置倍率<input id="rate-b" type="number" min="0.01" step="any" value="1" required></label>
+<label>静态 IP 月费（元）<input id="price-ip" type="number" min="0" step="any" value="35" required></label>
+<label>出口上限（GB）<input id="cap-ip" type="number" min="0.01" step="any" placeholder="不限量"></label>
+</fieldset>
+</div>
+</div>
+<div class="bill" aria-live="polite" aria-atomic="true">
+<span class="bill-label">每月费用估算</span>
+<div class="sum" id="sum">组合方案省 <strong>¥21</strong></div>
+<div class="compare"><p>精品节点 <b id="total-a">¥68</b></p><div class="meter"><i id="bar-a"></i></div><small id="usage-a"></small></div>
+<div class="compare"><p>前置 + 静态 IP <b id="total-b">¥47</b></p><div class="meter"><i id="bar-b"></i></div><small id="usage-b"></small></div>
+<p id="verdict"></p>
+</div>
+</form>
+<p class="note">价格仅作演算，非服务报价。按月度固定套餐估算，出口上限留空按不限量计算。若按 GB 付费，请把预计用量对应的出口费用计入静态 IP 月费。未计入协议开销、超额费和一次性费用。</p>
+</details>
+</div>
+</section>
+
+<section id="faq" class="wash">
+<div class="wrap section questions">
+<div><div class="eyebrow"><i></i> 04　常见问题</div><h2>AI 工具常见问题</h2></div>
+<div class="answers">
+<details open><summary>出口 IP 固定了，AI 服务就一定能正常使用吗？</summary><p>固定 IP 只能减少来源地址变化。账号状态、服务可用地区、地址信誉和平台规则仍会影响访问。还要遵守服务条款，稳定的出口不能保证免验证或持续可用。</p></details>
+<details><summary>切换节点时，正在生成的回复会中断吗？</summary><p>可能会。即使出口地址没变，换线路也可能断开原来的连接。长回复或代码任务进行中，建议先等当前请求结束。若网页能打开却收不到完整回复，先固定一个前置，分别在浏览器和代码助手中发起新请求做对照。</p></details>
+<details><summary>只想让部分应用使用固定出口，怎么设置？</summary><p>在「应用分流」给要固定出口的应用选「仅住宅 IP」，其他指定程序可保留「原订阅规则」。Android 在「应用」中配置并连接 VPN。「住宅规则」保留原直连和拒绝规则，「住宅全局」保留本机和私网例外，其余接管的流量只放行经住宅出口的 TCP。</p></details>
+<details><summary>共享前置很多人用，会影响静态出口吗？</summary><p>即使用大家俗称的「万人节点」做前置，完整经过静态代理的请求也会从最后一跳发出。共享前置仍会影响延迟、带宽和稳定性，也可能限制连接某些代理端口。先试通完整线路，再决定是否长期购买。</p></details>
+<details><summary>有了静态 IP，还需要机场吗？</summary><p>如果你所在的网络能稳定连接静态代理，而且使用的软件支持直接配置它，就可以省下前置费用。已有节点能提供满足要求的固定出口，也无需再买一条静态代理。</p></details>
+
+<details><summary>网站使用 HTTPS，代理入口也要选 HTTPS 吗？</summary><p>代理类型按服务商提供的入口协议选择。HTTP 代理可以通过 CONNECT 访问 HTTPS 网站。普通 HTTP 入口到住宅服务之间不提供额外的 TLS 保护，前置可能看到代理认证信息。请使用可信服务，入口支持 HTTPS 时可优先使用。</p></details>
+<details><summary>查到住宅 IP，为什么有些网站还是打不开？</summary><p>IP 查询只能证明本次查询的出口。固定同一个前置，先关闭住宅对比，再开启住宅测试，最后只换前置。服务商、目标站或分流规则都可能影响结果。Windows「诊断 → 六站排查」可帮助区分代理认证、TLS 握手和网站响应。</p></details>
+<details><summary>切换节点时怎样避免误用原网络？</summary><p>检查目标应用是否被接管、目标域名是否命中直连。可给已识别的应用设置「仅住宅 IP」。整个代理断开、应用绕过代理或切换接管方式时，仍可能发生直连。请先退出不能直连的应用。</p></details>
+</div>
+</div>
+</section>
+<section id="get" class="wrap section">
+<div class="eyebrow"><i></i> 05　下载客户端</div>
+<h2>选择你的设备</h2>
+<p class="lead">三个平台均可独立使用，无需另装 Clash。下载链接指向项目的 GitHub 正式发行包。</p>
+<div class="platforms">
+<article><h3>Windows</h3><p>1.2.1 · x64</p><a class="btn" href="https://github.com/kladjf666-commits/RelayHarbor/releases/download/windows-1.2.1/RelayHarbor-1.2.1-Windows-x64.zip">下载 ZIP <svg><use href="#download"/></svg></a><a class="manual" href="https://github.com/kladjf666-commits/RelayHarbor/blob/main/windows/README.md">安装与更新 ↗</a></article>
+<article><h3>Android</h3><p>1.0.1 · Android 10 及以上</p><a class="btn" href="https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.0.1/RelayHarbor-1.0.1-arm64-v8a.apk">下载 ARM64 <svg><use href="#download"/></svg></a><a class="manual" href="https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.0.1/RelayHarbor-1.0.1-x86_64.apk">x86_64 模拟器 ↓</a></article>
+<article><h3>macOS</h3><p>1.0.1 · Apple Silicon · macOS 13+</p><a class="btn" href="https://github.com/kladjf666-commits/RelayHarbor/releases/download/mac-1.0.1/RelayHarbor-1.0.1-macOS-arm64.zip">下载 ZIP <svg><use href="#download"/></svg></a><a class="manual" href="https://github.com/kladjf666-commits/RelayHarbor/blob/main/macos/README.md">安装与校验 ↗</a></article>
+</div>
+<p class="note">Mac 版需 Apple 命令行工具，采用本地签名，未经 Apple 公证。客户端默认的更新检查和连接前 IP 对比可能向 GitHub 和 IPinfo 显示原网络公网 IP，可在客户端设置或工具中关闭。</p>
+</section>
+</main>
+<footer><div class="wrap"><a class="brand" href="#intro"><img src="assets/RelayHarbor-Beacon.png" width="30" height="30" alt="">RelayHarbor</a><a href="https://github.com/kladjf666-commits/RelayHarbor">GitHub ↗</a><a href="https://github.com/kladjf666-commits/RelayHarbor/releases">全部版本 ↗</a><a href="#intro">回到顶部 ↑</a></div></footer>
+</body>
+</html>
