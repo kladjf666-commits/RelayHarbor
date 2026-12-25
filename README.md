@@ -11,6 +11,11 @@
 </p>
 
 <p align="center">
+  <a href="https://kladjf666-commits.github.io/RelayHarbor/"><strong>AI 工具联网指南 · 为什么需要静态 IP？ ↗</strong></a><br>
+  在交互演示里切换前置节点，对比 ChatGPT、Claude 和 Gemini 看到的出口 IP。
+</p>
+
+<p align="center">
   <a href="#下载与安装">下载与安装</a>　·　<a href="#第一次连接">第一次连接</a>　·　<a href="#接入住宅-ip">住宅 IP</a>　·　<a href="#应用分流">应用分流</a>　·　<a href="#常见问题">常见问题</a>
 </p>
 
