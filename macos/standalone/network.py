@@ -299,6 +299,7 @@ class Network:
         self.agent = None
         self.tun_started = False
         self.attach = None
+        self.before_takeover = None
         self.proxy_agent = self.proxy_socket = self.proxy_reader = None
         self.tunnel = None
         self.tun_ipv6 = False
@@ -402,11 +403,26 @@ class Network:
     def _system(self, port):
         self._open_helper()
         try:
+            if self.before_takeover:
+                self.before_takeover()
             self.proxy_socket.sendall(port.to_bytes(2, 'big'))
             line = self.proxy_reader.readline(1 << 20)
             if not line.startswith(b'PLAN ') or not line.endswith(b'\n'):
+                match = re.fullmatch(rb'PREFS (-?[0-9]{1,10})\n', line)
+                if match:
+                    status = int(match[1])
+                    message = {3002: '系统网络设置正在被修改，请稍后重试。',
+                               3005: '系统网络设置连续变化，请稍后重试。',
+                               1003: 'macOS 拒绝了网络助手修改网络设置的权限。'}
+                    error = CoreError(message.get(status, f'无法锁定系统网络设置（错误 {status}）。'))
+                    error.code = f'proxy.lock.{status}'
+                    raise error
+                if not line:
+                    error = CoreError('网络助手在返回接管方案前断开了连接。')
+                    error.code = 'proxy.closed'
+                    raise error
                 raise CoreError({b'PAC\n': '检测到 PAC 或自动发现，未接管。', b'EMPTY\n': '没有可接管的网络服务。'}
-                                .get(line, '系统代理助手无法读取网络设置。'))
+                                .get(line, '系统代理助手未返回有效的接管方案。'))
             receipt = base64.b64decode(line[5:-1], validate=True)
             with open(self.journal, 'xb', opener=lambda path, flags: os.open(path, flags, 0o600)) as output:
                 output.write(receipt)
@@ -455,6 +471,8 @@ class Network:
         if self.cancel.is_set():
             raise CoreError('接管已取消。')
         ipv6 = self.v6 != (None, None)
+        if self.before_takeover:
+            self.before_takeover()
         self.proxy_socket.sendall(struct.pack('!HHB', 0, self.mtu, dns | (ipv6 << 1)))
         try:
             self.tunnel, fd = receive_device(self.proxy_socket, self.before)

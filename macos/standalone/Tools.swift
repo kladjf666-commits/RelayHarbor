@@ -3,6 +3,7 @@ import SwiftUI
 struct LatencyBadge: View {
     let delay: Delay?
     var large = false
+    var pending = false
     private var colors: (Int, Int) {
         guard let ms = delay?.milliseconds else {
             return delay == nil ? (0x5A708F, 0xE7EFFB) : (0xBD2334, 0xFDE6EB)
@@ -15,11 +16,10 @@ struct LatencyBadge: View {
         }
     }
     var body: some View {
-        let text = delay?.milliseconds.map { String($0) + " ms" } ??
-            (delay == nil ? "未测速" : delay?.status == "timeout" ? "超时" : "失败")
+        let text = delay?.badge ?? (pending ? "测速中" : "未测速")
         Text(text).font(.system(size: large ? 16 : 11, weight: .semibold).monospacedDigit())
             .foregroundStyle(Color(hex: colors.0)).padding(.horizontal, large ? 10 : 6).padding(.vertical, 3)
-            .background(Color(hex: colors.1), in: Capsule()).fixedSize().help(delay?.text ?? "未测速")
+            .background(Color(hex: colors.1), in: Capsule()).fixedSize().help(delay?.text ?? text)
     }
 }
 
@@ -36,11 +36,13 @@ struct Automations: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("自动化").font(.headline)
             option("speed", "自动检测节点和住宅延迟")
-            Text("通过订阅节点访问 Cloudflare。连接并开启住宅后也测住宅全程。").foregroundStyle(Color.meta)
+            Text("首页和节点列表显示时自动测速。成功结果保留 5 分钟，失败后 1 分钟重测。连接住宅后也测住宅全程。").foregroundStyle(Color.meta)
             option("ip", "自动检测并对比出口 IP")
             Text("连接前直接查询 IPinfo，原网络的公网 IP 对该服务可见。连接后按当前规则每分钟检测一次。切换线路、开关住宅、切网或唤醒时也会检测。")
                 .foregroundStyle(Color.meta).fixedSize(horizontal: false, vertical: true)
             option("nodes", "节点连续失效时自动切换")
+            Text("「自动选择」始终检查前置节点。打开此项后，手动选择的节点也会在连续失效时切换。")
+                .foregroundStyle(Color.meta).fixedSize(horizontal: false, vertical: true)
             option("subscriptions", "全部节点失效时切换订阅").padding(.leading, 24)
             option("refresh", "断开时每 24 小时刷新当前 HTTPS 订阅")
             if !state.watch.isEmpty { Text(state.watch).foregroundStyle(Color.accent) }
@@ -61,6 +63,10 @@ struct NetworkChecks: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("线路诊断").font(.headline)
+            if !model.lastRouteTiming.isEmpty {
+                Text(model.lastRouteTiming).monospacedDigit().foregroundStyle(Color.accent)
+                    .help("从点击到应用收到操作结果，包含排队和系统授权时间。出口 IP 和网站连通性另行检测。")
+            }
                 Spacer()
                 Button("六站排查") { model.send("diagnose", ["key":"six"]) }
                     .buttonStyle(AtlasButton(kind: .primary)).disabled(!state.connected || model.busy)

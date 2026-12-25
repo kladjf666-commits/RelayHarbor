@@ -27,7 +27,7 @@ enum HarborPage: String, CaseIterable {
 private final class HarborForm: ObservableObject {
     @Published var page = HarborPage.home
     @Published var port = ""
-    @Published var takeover = "local"
+    @Published var takeover = ClientState.defaultTakeover
     @Published var tunExpanded = false
     @Published var renaming: Subscription?
     @Published var title = ""
@@ -129,6 +129,10 @@ private struct HarborView: View {
         }
         .frame(minWidth: 490, minHeight: 480)
         .tint(Color(red: 0.15, green: 0.39, blue: 0.92))
+        .onChange(of: form.page) { _ in model.pollVisible() }
+        .onChange(of: form.dropdown) { if $0 { model.pollVisible() } }
+        .onChange(of: form.pickFixed) { if $0 { model.pollVisible() } }
+        .onChange(of: atlas.group) { _ in model.pollVisible() }
         .onChange(of: form.sort) { UserDefaults.standard.set($0, forKey: "order") }
         .onChange(of: form.hideFailed) { UserDefaults.standard.set($0, forKey: "hideFailed") }
         .onChange(of: form.folded) { UserDefaults.standard.set($0, forKey: "folded") }
@@ -377,6 +381,32 @@ private struct HarborView: View {
         }
     }
 
+    private func automaticChoice(group: Group? = nil, global: Bool = false) -> some View {
+        let selected = group == nil ? state.autoFront : state.automatic(in: group)
+        return Button {
+            var fields: [String: Any] = [:]
+            if let group { fields["group"] = group.name }
+            if global { fields["mode"] = "global" }
+            form.pickFixed = false
+            form.dropdown = false
+            model.send("auto-front", fields)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "bolt.circle")
+                    .font(.title3).foregroundStyle(Color.accent)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(state.pickingFront ? "正在优选节点…" : "自动选择").fontWeight(.semibold)
+                    Text("首次优选低延迟节点，连续两次检测失败才切换")
+                        .font(.caption).foregroundStyle(Color.meta)
+                }
+                Spacer()
+                if selected, let name = group?.now ?? state.fixedNode {
+                    Text(name).lineLimit(1).foregroundStyle(Color.accent).frame(maxWidth: 96)
+                }
+            }.padding(10).background(selected ? Color.pale : .mist, in: RoundedRectangle(cornerRadius: 10))
+        }.buttonStyle(.plain).disabled(model.busy || state.measuring || state.proxies.isEmpty || !state.coreAvailable)
+    }
+
     private var routeChoices: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -391,15 +421,30 @@ private struct HarborView: View {
                 }
                 Button("完成") { form.dropdown = false }.keyboardShortcut(.cancelAction)
             }
+            if state.pinned { automaticChoice() }
+            else if let group = selectedGroup, group.manual { automaticChoice(group: group) }
             TextField("搜索节点", text: $form.filter).textFieldStyle(AtlasField())
             ScrollView {
-                if let group = selectedGroup {
-                    let all = Group(name: group.name, members: state.proxies, now: group.now, manual: true)
-                    nodeRows(state.pinned ? all : group)
+                if state.pinned {
+                    nodeRows(Group(name: "", members: state.proxies, now: state.fixedNode ?? "", manual: true))
+                } else if let group = selectedGroup { nodeRows(group) }
+            }
+            HStack {
+                Button("所有节点") { form.dropdown = false; form.page = .nodes }
+                Spacer()
+                if state.measuring {
+                    Text(state.speedProgress).monospacedDigit()
+                    Button("取消测速") { model.send("cancel-speed") }
+                } else {
+                    Button(state.pinned ? "测速全部节点" : "测速当前组") {
+                        if state.pinned { model.send("measure-all", ["url": form.delayURL]) }
+                        else if let group = selectedGroup {
+                            model.send("measure-group", ["group": group.name, "url": form.delayURL])
+                        }
+                    }.disabled(model.busy || !state.coreAvailable || form.delayURL.isEmpty)
                 }
             }
-            Button("所有节点") { form.dropdown = false; form.page = .nodes }
-        }.padding(20).frame(width: 452, height: 440)
+        }.padding(20).frame(width: 472, height: 486)
     }
 
     private var filters: some View {
@@ -455,7 +500,7 @@ private struct HarborView: View {
     }
 
     private func node(_ name: String, in group: Group) -> some View {
-        let selected = state.pinned ? state.fixedNode == name : name == group.now
+        let selected = !state.automatic(in: group) && (state.pinned ? state.fixedNode == name : name == group.now)
         let proxy = state.proxies.contains(name)
         let star = state.favorites.contains(name)
         let tone = selected ? Color.white : .ink
@@ -471,11 +516,14 @@ private struct HarborView: View {
                 }.foregroundStyle(tone).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(model.busy || (state.pinned ? !proxy : !group.manual))
             if proxy {
-                LatencyBadge(delay: state.delays.first { $0.node == name })
+                LatencyBadge(delay: state.delays.first { $0.node == name }, pending: state.speedPending.contains(name))
                 Button { model.send("favorite", ["node": name]) } label: {
                     Image(systemName: star ? "star.fill" : "star").foregroundStyle(star ? Color.orange : tone)
                 }.buttonStyle(.plain).disabled(model.busy).help(star ? "取消收藏" : "收藏")
-                Button("测速") { model.send("measure", ["group": group.name, "url": form.delayURL, "node": name]) }
+                Button("测速") {
+                    if state.pinned { model.send("quick-speed", ["nodes": [name], "url": form.delayURL]) }
+                    else { model.send("measure", ["group": group.name, "url": form.delayURL, "node": name]) }
+                }
                     .buttonStyle(.plain).foregroundStyle(tone)
                     .disabled(model.busy || state.measuring || !state.coreAvailable || form.delayURL.isEmpty)
             }
@@ -507,7 +555,7 @@ private struct HarborView: View {
 
     private var fixedPicker: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(form.switchGlobal ? "选择节点并切换到全局" : "选择固定节点")
+            Text(form.switchGlobal ? "选择节点并切换到全局" : "选择前置节点")
                 .font(.system(size: 18, weight: .bold))
             Text("全局模式和「仅住宅 IP」应用共用这个节点。规则模式下，各组的选择保持不变。")
                 .foregroundStyle(Color.meta).fixedSize(horizontal: false, vertical: true)
@@ -515,6 +563,7 @@ private struct HarborView: View {
                 Text("旧版普通节点为「\(state.front ?? "未设置")」，住宅节点为「\(old)」。选定后统一使用新节点。")
                     .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
+            automaticChoice(global: form.switchGlobal)
             TextField("搜索节点", text: $form.nodeSearch).textFieldStyle(AtlasField())
             ScrollView {
                 LazyVStack(spacing: 5) {
@@ -528,7 +577,8 @@ private struct HarborView: View {
                             HStack {
                                 Text(name).lineLimit(1)
                                 Spacer()
-                                if name == state.fixedNode { Image(systemName: "checkmark") }
+                                LatencyBadge(delay: state.delays.first { $0.node == name }, pending: state.speedPending.contains(name))
+                                if !state.autoFront && name == state.fixedNode { Image(systemName: "checkmark") }
                             }.padding(12).contentShape(Rectangle())
                                 .foregroundStyle(name == state.fixedNode ? Color.accent : .ink)
                                 .background(name == state.fixedNode ? Color.pale : .mist, in: RoundedRectangle(cornerRadius: 10))
@@ -548,7 +598,7 @@ private struct HarborView: View {
             if state.active != nil {
                 HStack {
                     glyph("NavNodes", 18)
-                    Text("固定节点").fontWeight(.semibold)
+                    Text(state.autoFront ? "自动选择" : "固定节点").fontWeight(.semibold)
                     Text(state.fixedNode ?? "未选择").foregroundStyle(Color.accent).lineLimit(1)
                     Spacer()
                     Button(state.fixedNode == nil ? "选择节点" : "更换") { showFixedPicker(switching: false) }
@@ -580,7 +630,12 @@ private struct HarborView: View {
 
     private func nodes(_ width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            if state.active != nil { nodeSummary; filters }
+            if state.active != nil {
+                nodeSummary
+                if state.pinned { automaticChoice() }
+                else if let group = selectedGroup, group.manual { automaticChoice(group: group) }
+                filters
+            }
             if let group = selectedGroup {
                 HStack {
                     Button("测速全部节点") { model.send("measure-all", ["url": form.delayURL]) }
@@ -616,7 +671,7 @@ private struct HarborView: View {
     }
 
     private var needsFixed: Bool {
-        state.fixedNode == nil || state.legacyFront != nil
+        state.proxies.isEmpty || state.legacyFront != nil
     }
 
     private var residential: some View {
@@ -664,7 +719,7 @@ private struct HarborView: View {
                     if let path = state.residentialCheck["path"] {
                         Text("检测线路 · " + path).fixedSize(horizontal: false, vertical: true)
                     }
-                    Text("点击后通过住宅 IP 访问 cp.cloudflare.com。失败时仅用普通节点访问该站做对照，保留原线路。")
+                    Text("未指定前置时先自动优选，再通过住宅 IP 访问 cp.cloudflare.com。检测失败时保留原线路。")
                         .font(.system(size: 12)).foregroundStyle(Color.meta).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -685,18 +740,18 @@ private struct HarborView: View {
                     Text("直连不会使用住宅 IP。请先到首页切换为规则或全局。").foregroundStyle(Color.meta)
                 } else {
                     if state.routeMode == "rule" {
-                        Text("需要代理的网站统一经过固定节点，再从住宅 IP 访问。直连和拒绝规则保持不变。")
+                        Text("需要代理的网站统一经过前置节点，再从住宅 IP 访问。直连和拒绝规则保持不变。")
                             .foregroundStyle(Color.meta).fixedSize(horizontal: false, vertical: true)
                         if let group = selectedGroup {
-                            routeLine("代理线路", state.fixedNode == nil ? "待选择前置节点" : state.routeDescription(group, home: true))
+                            routeLine("代理线路", state.fixedNode == nil ? "自动选择前置 → 住宅 IP" : state.routeDescription(group, home: true))
                         }
                     } else {
                         routeLine("默认线路", state.routeDescription(nil, home: true))
-                        Text("普通公网 TCP 流量共用首页的固定节点。本地直连例外保留。")
+                        Text("普通公网 TCP 流量共用首页的前置节点。本地直连例外保留。")
                             .foregroundStyle(Color.meta).fixedSize(horizontal: false, vertical: true)
                     }
                     if state.strictApps {
-                        routeLine("仅住宅 IP 应用", state.fixedNode.map { $0 + " → 住宅 IP" } ?? "尚未选择固定节点")
+                        routeLine("仅住宅 IP 应用", state.fixedNode.map { $0 + " → 住宅 IP" } ?? "自动选择前置 → 住宅 IP")
                     }
                     if state.apps.contains(where: { $0.policy == "original" }) {
                         routeLine("原订阅规则应用", "保留原线路，不经过住宅 IP")
@@ -704,7 +759,8 @@ private struct HarborView: View {
                     if needsFixed && !state.residentialEnabled {
                         Text("开启前请到「节点」选定共用的固定节点。").foregroundStyle(.orange)
                     }
-                    Button(needsFixed ? "去节点页选择固定节点" : "去节点页查看线路") { form.page = .nodes }
+                    if !state.proxies.isEmpty { automaticChoice() }
+                    Button("手动选择前置节点") { showFixedPicker(switching: false) }
                         .buttonStyle(AtlasButton(kind: .secondary, height: 32))
                 }
             }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
@@ -811,7 +867,7 @@ private struct HarborView: View {
             LabeledContent("已校验数据库", value: databaseSummary)
             LabeledContent("内核", value: state.version.isEmpty ? "正在读取" :
                             "Mihomo \(state.version) · \(state.architecture)")
-            LabeledContent("接入方式", value: state.takeoverTitle)
+            LabeledContent("接入方式", value: state.connected ? state.takeoverTitle : "已断开")
             if let current = state.port {
                 LabeledContent("已核验的监听", value: "127.0.0.1:\(String(current))")
             }
@@ -904,7 +960,7 @@ private struct HarborView: View {
                 Text("深色").tag("dark")
             }.pickerStyle(.segmented).frame(maxWidth: 355)
             LabeledContent("关闭窗口", value: "保留菜单栏入口与当前连接")
-            LabeledContent("接管方式", value: state.takeoverTitle)
+            LabeledContent("接管方式", value: state.takeoverTitle(for: selectedTakeover))
             Text(!state.networkAvailable ? "当前会话未启用系统接管。" :
                  state.tunLab ? (state.helperReady ? "网络助手已连接，退出应用后恢复网络设置。" :
                  "系统代理与 TUN 共用按需启动的网络助手。首次安装或更新助手时需要管理员授权。") :
@@ -945,8 +1001,12 @@ private struct HarborView: View {
         }
     }
 
+    private var selectedTakeover: String {
+        state.selectedTakeover(form.takeover, ready: model.ready)
+    }
+
     private var takeoverSelection: Binding<String> {
-        Binding(get: { state.connected ? state.takeover : form.takeover }, set: { mode in
+        Binding(get: { selectedTakeover }, set: { mode in
             if state.connected {
                 model.send("switch-takeover", takeoverOptions(mode))
             } else {
@@ -966,7 +1026,7 @@ private struct HarborView: View {
             model.showError("端口必须留空或填写 1024–65535。")
             return
         }
-        var payload = takeoverOptions(form.takeover)
+        var payload = takeoverOptions(selectedTakeover)
         payload["port"] = Int(value) ?? 0
         model.send("connect", payload)
     }
@@ -1021,10 +1081,13 @@ final class HarborApplication: NSObject, NSApplicationDelegate, NSWindowDelegate
         }
         model.visibleGroup = { [weak self] in
             guard let self, self.window?.isVisible == true else { return nil }
-            if self.form.page == .nodes || self.form.dropdown || self.atlas.showNodes {
-                return self.atlas.group.isEmpty ? self.model.state.groups.first?.name : self.atlas.group
+            let state = self.model.state
+            let group = state.groups.first { $0.name == self.atlas.group } ?? state.groups.first
+            if self.form.pickFixed || (self.form.page == .home && state.pinned) { return ("", true) }
+            if self.form.page == .nodes || self.form.page == .home {
+                return (group?.name ?? "", group == nil)
             }
-            return self.form.page == .home || self.form.page == .residential ? "" : nil
+            return self.form.page == .residential ? ("", true) : nil
         }
         NSApp.applicationIconImage = Artwork.logo
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(sleeping),
@@ -1097,11 +1160,19 @@ final class HarborApplication: NSObject, NSApplicationDelegate, NSWindowDelegate
             return (delays[a]?.milliseconds ?? .max) < (delays[b]?.milliseconds ?? .max)
         }
         if !model.busy && state.routeMode != "direct" {
+            let automatic = state.automatic(in: group)
+            if !sorted.isEmpty {
+                let item = menu.addItem(withTitle: "自动选择", action: #selector(selectNode(_:)), keyEquivalent: "")
+                item.target = self
+                item.state = automatic ? .on : .off
+                item.representedObject = ["group": state.pinned ? "" : group?.name ?? "", "id": state.active ?? ""]
+                menu.addItem(.separator())
+            }
             for node in sorted.prefix(15) {
                 let label = (stars.contains(node) ? "★ " : "") + (delays[node]?.text ?? node)
                 let item = menu.addItem(withTitle: label, action: #selector(selectNode(_:)), keyEquivalent: "")
                 item.target = self
-                item.state = node == state.currentNode ? .on : .off
+                item.state = !automatic && node == state.currentNode ? .on : .off
                 item.representedObject = ["node": node, "group": state.pinned ? "" : group?.name ?? "",
                                           "id": state.active ?? ""]
             }
@@ -1112,8 +1183,12 @@ final class HarborApplication: NSObject, NSApplicationDelegate, NSWindowDelegate
 
     @objc private func selectNode(_ sender: NSMenuItem) {
         guard let row = sender.representedObject as? [String:String],
-              row["id"] == model.state.active, let node = row["node"], let group = row["group"],
-              !model.busy else { return }
+              row["id"] == model.state.active, let group = row["group"], !model.busy else { return }
+        guard let node = row["node"] else {
+            if !group.isEmpty { atlas.group = group }
+            model.send("auto-front", ["group": group])
+            return
+        }
         if group.isEmpty { model.send("front", ["node": node]) }
         else { atlas.group = group; model.send("select", ["group": group, "node": node]) }
     }
@@ -1172,6 +1247,10 @@ final class HarborApplication: NSObject, NSApplicationDelegate, NSWindowDelegate
             }
             switch stage {
             case 0:
+                guard self.form.takeover == "system", !model.state.connected else {
+                    fputs("Expected system proxy selected without connecting\n", stderr)
+                    exit(2)
+                }
                 guard window.isVisible, statusItem.menu?.items.count == 5 else {
                     fputs("Main window or status menu missing\n", stderr)
                     exit(2)

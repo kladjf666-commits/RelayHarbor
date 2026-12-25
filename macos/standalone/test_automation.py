@@ -94,7 +94,7 @@ class Automation(unittest.TestCase):
         return self.client.state()
 
     def finish(self, key):
-        job = self.auto.jobs[key][2]
+        job = self.auto.background.thread if key == 'speed' else self.auto.jobs[key][2]
         job.join(timeout=10)
         self.assertFalse(job.is_alive())
         return self.call('status')
@@ -146,20 +146,163 @@ class Automation(unittest.TestCase):
         state = self.finish('ip')
         self.assertEqual(state['previous']['address'], 'origin')
         self.assertEqual(state['dashboard']['ip']['address'], 'exit')
-        self.call('automation', options=dict(speed=False))
+        self.assertEqual({r['node'] for r in state['delays']}, {'A', 'B'})
+        self.auto.cache['A'] = (0, self.auto.cache['A'][1])
+        self.auto.retry = 0
         unblock = threading.Event()
         self.stack.callback(unblock.set)
-        self.auto.submit('speed', lambda _: unblock.wait(5) and [dict(node='A', status='failed')])
-        job = self.auto.jobs['speed'][2]
-        self.call('select', group='Switch', node='B')
-        unblock.set()
-        job.join(2)
+        with patch.object(automation.DarwinAPI, 'delay', side_effect=lambda *_a, **_k: unblock.wait(5) and 20):
+            self.assertEqual(self.call('status', allNodes=True)['speedPending'], ('A',))
+            job = self.auto.background
+            self.call('select', group='Switch', node='B')
+            self.assertTrue(job.stop.is_set())
+            unblock.set()
+            job.thread.join(2)
         self.assertEqual(self.finish('ip')['previous']['address'], 'exit')
-        self.assertFalse(self.call('status')['delays'])
+        self.assertEqual([r['node'] for r in self.call('status')['delays']], ['B'])
         state = self.call('disconnect')
         self.assertIsNone(state['previous'])
         self.assertIsNone(state['origin'])
         self.assertFalse(state['dashboard'])
+
+    def test_opening_never_waits_and_seals(self):
+        unblock = threading.Event()
+        self.stack.callback(unblock.set)
+        dashboard.baseline.side_effect = lambda sealed: unblock.wait(8) and dict(status='ok', address='late')
+        self.call('automation', options=dict(ip=True))
+        state = self.call('connect')
+        self.assertEqual(state['origin'], {'status': 'pending'})
+        self.assertTrue(dashboard.baseline.call_args.args[0].is_set())
+        self.assertEqual(self.finish('ip')['dashboard']['ip']['address'], 'exit')
+        self.auto.opening.deadline = time.monotonic() - 1
+        self.assertEqual(self.call('status')['origin']['status'], 'timeout')
+        unblock.set()
+        self.assertIsNone(self.call('disconnect')['origin'])
+
+    def test_auto_front_stability_and_manual_override(self):
+        self.auto.remember([dict(node='A', status='success', milliseconds=80),
+                            dict(node='B', status='success', milliseconds=21)])
+        state = self.call('auto-front', group='Switch')
+        self.assertEqual((state['autoFront'], state['autoGroup'], state['currentNode']), (True, 'Switch', 'B'))
+        self.call('connect')
+        self.auto.remember([dict(node='A', status='success', milliseconds=5)])
+        self.assertEqual(self.check()['currentNode'], 'B')
+        self.servers['B'].shutdown()
+        self.servers['B'].server_close()
+        self.assertEqual(self.check()['currentNode'], 'B')
+        self.assertTrue(self.auto.review)
+        state = self.check()
+        self.assertEqual((state['currentNode'], state['autoFront']), ('A', True))
+        self.assertGreater(self.auto.cooldown - time.monotonic(), 115)
+        state = self.call('select', group='Switch', node='A')
+        self.assertFalse(state['autoFront'])
+        self.auto.cooldown = self.auto.due = 0
+        self.call('status')
+        self.assertNotIn('health', self.auto.jobs)
+
+    def test_residential_failover_preserves_policy(self):
+        self.call('residential-profile', profile=dict(type='socks5', server='127.0.0.1',
+                                                     port=self.servers['C'].server_port))
+        self.call('residential', enabled=True, mode='rule', node='B')
+        self.call('connect')
+        self.auto.remember([dict(node='A', status='success', milliseconds=50),
+                            dict(node='B', status='success', milliseconds=110)])
+        self.assertEqual(self.call('auto-front')['currentNode'], 'A')
+        self.servers['A'].shutdown()
+        self.servers['A'].server_close()
+        self.assertEqual(self.check()['currentNode'], 'A')
+        state = self.check()
+        self.assertTrue(state['autoFront'] and state['residentialEnabled'] and state['connected'])
+        self.assertEqual((state['currentNode'], state['residentialMode']), ('B', 'rule'))
+        self.assertEqual(set(self.client.session.confirmed_policy.atlas_dialers().values()), {'B'})
+
+    def test_auto_front_async_and_scope(self):
+        self.assertTrue(self.call('auto-front', mode='global')['pickingFront'])
+        self.auto.manual.thread.join(10)
+        state = self.call('status')
+        self.assertTrue(state['autoFront'])
+        self.assertEqual(state['normal'], 'global')
+        self.assertEqual(state['front'], self.auto.fastest(['A', 'B']))
+        self.assertFalse(self.call('front', node='B')['autoFront'])
+        self.call('normal', mode='rule')
+        self.call('activate', subscription=self.b)
+        self.assertFalse(self.client.state()['delays'])
+        self.call('auto-front')
+        job = self.auto.manual
+        self.call('front', node='C')
+        job.thread.join(10)
+        state = self.call('status')
+        self.assertFalse(state['pickingFront'] or state['autoFront'])
+
+    def test_auto_front_failed_measurement_preserves_manual_route(self):
+        self.call('select', group='Switch', node='B')
+        self.call('connect')
+        self.call('automation', options=dict(ip=True))
+        self.finish('ip')
+        with patch.object(automation.DarwinAPI, 'delay', side_effect=automation.core_api.ControllerTimeout('slow')):
+            self.call('auto-front', group='Switch')
+            self.auto.manual.thread.join(5)
+            with self.assertRaisesRegex(backend.CoreError, '保留原线路'):
+                self.call('status')
+        state = self.call('status')
+        self.assertEqual(state['currentNode'], 'B')
+        self.assertFalse(state['pickingFront'] or state['autoFront'])
+        self.assertTrue(state['connected'])
+
+    def test_auto_front_refresh_and_reopen(self):
+        self.auto.remember([dict(node='A', status='timeout'), dict(node='B', status='success', milliseconds=32)])
+        self.call('auto-front', group='Switch')
+        state = self.call('refresh', subscription=self.a)
+        self.assertTrue(state['autoFront'])
+        records, active, _ = self.client.store.load(backend.normalize_model)
+        self.assertEqual(active, self.a)
+        self.assertEqual((records[active]['autoGroup'], records[active]['front']), ('Switch', 'B'))
+        self.assertFalse(self.call('activate', subscription=self.b)['autoFront'])
+        self.assertTrue(self.call('activate', subscription=self.a)['autoFront'])
+
+    def test_home_scope_and_cache_offline(self):
+        path = self.root / 'wide.yaml'
+        names = list('ABCDEFGH')
+        path.write_text(json.dumps(dict(proxies=[dict(name=n, type='http', server='127.0.0.1',
+                                                     port=self.servers['A'].server_port) for n in names],
+                                        rules=['MATCH,Switch'], **{'proxy-groups': [
+                                            dict(name='Switch', type='select', proxies=names[:5])]})))
+        self.call('import', source=str(path), kind='local')
+        self.call('automation', options=dict(speed=True))
+        self.assertEqual(set(self.call('status', group='Switch')['speedPending']), set(names[:5]))
+        self.auto.background.thread.join(10)
+        self.assertEqual(len(self.call('status', group='Switch')['delays']), 5)
+        self.auto.retry = 0
+        self.assertEqual(set(self.call('status', allNodes=True)['speedPending']), set(names[5:]))
+        self.auto.background.thread.join(10)
+        self.assertEqual(len(self.call('status', allNodes=True)['delays']), 8)
+        self.assertFalse(self.call('status', networkChanged=True, visible=False)['delays'])
+
+    def test_home_streams_before_slowest_and_refreshes(self):
+        self.call('connect')
+        self.call('automation', options=dict(speed=True))
+        unblock = threading.Event()
+        self.stack.callback(unblock.set)
+        def measure(name, *args, **kwargs):
+            if name == 'B':
+                unblock.wait(5)
+            return 40
+        with patch.object(automation.DarwinAPI, 'delay', side_effect=measure):
+            self.assertFalse(self.call('status', visible=False)['speedPending'])
+            state = self.call('status', group='Switch')
+            self.assertEqual(set(state['speedPending']), {'A', 'B'})
+            self.assertEqual(state['speedTotal'], 0)
+            deadline = time.monotonic() + 2
+            while self.auto.background.rows.empty() and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertEqual([r['node'] for r in self.call('status')['delays']], ['A'])
+            unblock.set()
+            self.assertEqual(len(self.finish('speed')['delays']), 2)
+            self.assertFalse(self.call('status', group='Switch')['speedPending'])
+            self.auto.retry = 0
+            state = self.call('status', networkChanged=True, allNodes=True)
+            self.assertEqual(set(state['speedPending']), {'A', 'B'})
+            self.finish('speed')
 
     def test_ip_attribution_requires_exact_socket(self):
         tunnel = Mock(port=17000)
@@ -178,6 +321,44 @@ class Automation(unittest.TestCase):
         snapshot.side_effect = OSError
         self.assertEqual(resolve(), {})
 
+    def test_first_residential_exit_survives_unrelated_group_churn(self):
+        self.call('automation', options=dict(ip=True))
+        self.call('residential-profile', profile=dict(type='socks5', server='127.0.0.1',
+                                                     port=self.servers['C'].server_port))
+        self.call('residential', enabled=True, mode='rule', node='A')
+        unblock = threading.Event()
+        self.stack.callback(unblock.set)
+        def pending(*args):
+            unblock.wait(8)
+            return dict(address='residential-exit', residential=True, status='ok')
+        dashboard.probe.side_effect = pending
+        self.call('connect')
+        job = self.auto.jobs['ip'][2]
+        initial = dict(self.client.live)
+        def changed(name):
+            live = dict(initial, Auto={'now': name})
+            with patch.object(self.client.core, 'verify_runtime', return_value=live):
+                return self.call('status')
+        for name in 'BABA':
+            self.assertTrue(changed(name)['ipPending'])
+            self.assertIs(self.auto.jobs['ip'][2], job)
+        unblock.set()
+        job.join(5)
+        for name in 'ABAB':
+            state = changed(name)
+            self.assertFalse(state['ipPending'])
+            self.assertEqual(state['dashboard']['ip']['address'], 'residential-exit')
+        dashboard.baseline.assert_called_once()
+        dashboard.probe.assert_called_once()
+        dashboard.probe.side_effect = None
+        self.call('front', node='B')
+        self.assertEqual(self.finish('ip')['dashboard']['ip']['address'], 'exit')
+        self.assertEqual(dashboard.probe.call_count, 2)
+        self.call('status', networkChanged=True)
+        if 'ip' in self.auto.jobs:
+            self.finish('ip')
+        self.assertEqual(dashboard.probe.call_count, 3)
+
     def test_ip_events_and_rotation(self):
         self.call('automation', options=dict(ip=True))
         self.assertTrue(self.call('connect')['ipPending'])
@@ -192,7 +373,7 @@ class Automation(unittest.TestCase):
             self.assertTrue(state['ipPending'])
             self.assertNotIn('ip', state['dashboard'])
             self.assertEqual(self.finish('ip')['previous']['address'], 'exit')
-            self.assertEqual(dashboard.probe.call_count, count + 2)
+            self.assertEqual(dashboard.probe.call_count, count + 1)
         dashboard.probe.return_value = dict(address='rotated', status='ok')
         self.assertGreater(self.auto.ip_due - time.monotonic(), 55)
         self.auto.ip_due = 0
@@ -209,7 +390,8 @@ class Automation(unittest.TestCase):
         self.assertEqual(state['dashboard']['ip']['address'], 'new-network')
         self.assertEqual(state['origin']['address'], 'origin')
         dashboard.probe.return_value = dict(address='manual', status='ok')
-        state = self.call('dashboard', key='ip')
+        self.call('dashboard', key='ip')
+        state = self.finish('ip')
         self.assertEqual(state['previous']['address'], 'new-network')
         self.assertEqual(state['dashboard']['ip']['address'], 'manual')
         dashboard.baseline.assert_called_once()

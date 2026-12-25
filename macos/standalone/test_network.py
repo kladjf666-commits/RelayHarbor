@@ -24,6 +24,7 @@ APP = Path(sys.argv.pop(1)).resolve()
 RES = APP / 'Contents/Resources'
 sys.path.insert(0, str(RES))
 import backend
+import core as core_module
 import network
 import recovery
 import fixtures
@@ -107,13 +108,47 @@ class Sessions(unittest.TestCase):
         self.client.handle(dict(action=action, takeover=mode))
         return self.client.state()
 
+    def test_native_socket_ownership_and_fallback(self):
+        self.assertIsNotNone(core_module._socket_check)
+        with socket.socket() as server:
+            server.bind(('127.0.0.1', 0))
+            server.listen()
+            port = server.getsockname()[1]
+            with socket.create_connection(server.getsockname(), timeout=2) as client:
+                accepted, remote = server.accept()
+                with accepted:
+                    for check in (core_module._socket_check, None):
+                        with patch.object(core_module, '_socket_check', check):
+                            def owns(peer):
+                                return core_module.socket_owned(self.core.socket_tool, os.getpid(), port, peer)
+                            self.assertTrue(owns(0))
+                            self.assertTrue(owns(remote[1]))
+                            self.assertFalse(owns(port))
+                            self.assertFalse(core_module.socket_owned(self.core.socket_tool, 1, port))
+            self.assertFalse(core_module.socket_owned(self.core.socket_tool, os.getpid(), port, remote[1]))
+        self.assertFalse(core_module.socket_owned(self.core.socket_tool, os.getpid(), port))
+
+    def test_connect_timing_and_private_workdir(self):
+        self.call('connect')
+        self.assertTrue((self.core.directory / 'config.yaml').is_file())
+        self.assertFalse((self.core.directory / 'mihomo').exists())
+        self.assertEqual(self.core.directory.parent, self.root)
+        rows = [json.loads(s) for s in self.client.log.path.read_text().splitlines()]
+        timing = next(r for r in rows if r['event'] == 'route.timing')
+        self.assertTrue(timing['success'])
+        self.assertEqual(timing['takeover'], 'system')
+        self.assertGreaterEqual(timing['elapsedMs'] + 2,
+                                sum(timing[k] for k in ('coreMs','policyMs','takeoverMs')))
+        self.assertNotIn('Example', str(timing))
+        self.call('disconnect')
+
     def test_packaging(self):
         self.assertEqual(network.CORE_SHA, self.core.digest)
         self.assertEqual(hashlib.sha256((RES / 'system-proxy').read_bytes()).hexdigest(), network.PROXY_SHA)
         subprocess.run(['/bin/sh', '-n'], input=network.privileged_command(None, "/tmp/quoted' path/control"),
                        text=True, check=True)
         self.assertEqual(hashlib.sha256((RES / 'tun-lease').read_bytes()).hexdigest(), network.LEASE_SHA)
-        for binary in [APP, RES / 'tun-lease', RES / 'system-proxy']:
+        for binary in [APP, RES / 'tun-lease', RES / 'system-proxy', RES.parent / 'Frameworks/SocketOwner.dylib']:
             subprocess.run(['codesign', '--verify', '--strict', binary], check=True)
         icon = (RES / 'RelayHarbor.icns').read_bytes()
         self.assertEqual(struct.unpack_from('>4sI', icon), (b'icns', len(icon)))
@@ -309,6 +344,20 @@ finally:
         self.launch.assert_called_once()
         self.assertFalse(self.start.exists() or self.core.running)
 
+    def test_direct_probe_seals_before_takeover(self):
+        self.fake_network()
+        events = []
+        original = self.net.before_takeover
+        def seal():
+            events.append((self.snapshot(), self.start.exists()))
+            original()
+        self.net.before_takeover = seal
+        for mode in ('system', 'tun'):
+            self.call('connect', mode)
+            self.assertEqual(events, [(self.original, False)])
+            events.clear()
+            self.call('disconnect')
+
     def test_toggle_system_tun_reuses_session(self):
         self.fake_network()
         for mode in ('system', 'tun', 'system', 'tun'):
@@ -470,6 +519,66 @@ finally:
         self.call('disconnect')
         self.launch.assert_called_once()
 
+    @unittest.skipUnless((RES / 'xray').is_file(), 'optional Xray missing')
+    def test_system_xray_time_to_first_page(self):
+        """Check the whole local path, including a fresh TLS response after each switch."""
+        context = fixtures.certificate(self.root)
+        trust = ssl.create_default_context(cafile=str(self.root / 'ca.pem'))
+        page = self.stack.enter_context(fixtures.local_server(fixtures.WebPage, context))
+        home = self.stack.enter_context(fixtures.local_server(fixtures.AuthHTTP))
+        home.page = page
+
+        class Front(fixtures.DelayFront):
+            def do_CONNECT(self):
+                if self.path != f'home.test:{home.server_port}':
+                    self.send_error(502)
+                    return
+                self.server.accepted += 1
+                self.send_response(200)
+                self.end_headers()
+                fixtures.relay_page(self.connection, self.server)
+
+        fronts = [self.stack.enter_context(fixtures.local_server(Front)) for _ in range(2)]
+        for front in fronts:
+            front.page = home
+        path = self.root / 'wide.yaml'
+        names = [f'node{i:03}' for i in range(105)]
+        path.write_text(json.dumps({
+            'proxies': [dict(name=n, type='http', server='127.0.0.1', port=fronts[int(i > 0)].server_port)
+                        for i, n in enumerate(names)],
+            'proxy-groups': [dict(name='Switch', type='select', proxies=names)],
+            'rules': ['GEOSITE,gfw,Switch', 'GEOIP,CN,DIRECT,no-resolve', 'MATCH,Switch']}))
+        self.client.import_source(str(path), 'local')
+        self.client.handle(dict(action='residential-profile', profile=dict(
+            type='http', engine='xray', server='home.test', port=home.server_port,
+            username='fixture', password='dummy')))
+        self.client.handle(dict(action='residential', enabled=True, mode='rule', node=names[0]))
+        for i in range(3):
+            for j in range(2):
+                index = (i + j) % 2
+                count, accepted = fronts[index].accepted, home.accepted
+                started = time.monotonic()
+                if not j:
+                    port = self.call('connect')['port']
+                else:
+                    self.client.handle(dict(action='front', node=names[index]))
+                ready = time.monotonic()
+                conn = http.client.HTTPSConnection('127.0.0.1', port, timeout=4, context=trust)
+                conn.set_tunnel('page.test', 443)
+                try:
+                    conn.request('GET', '/', headers={'Host': 'page.test', 'Connection': 'close'})
+                    with conn.getresponse() as response:
+                        self.assertEqual((response.status, response.read()), (200, b'PAGE'))
+                finally:
+                    conn.close()
+                elapsed = time.monotonic() - started
+                self.assertGreater(fronts[index].accepted, count)
+                self.assertGreater(home.accepted, accepted)
+                if os.environ.get('RELAY_TEST_TIMING'):
+                    print('front' if j else 'connect', f'ready {ready-started:.3f}s HTTPS {elapsed:.3f}s')
+            self.call('disconnect')
+            self.assertEqual(self.snapshot(), self.original)
+
     def test_single_core_http_home_and_recheck(self):
         self.fake_network()
         context = fixtures.certificate(self.root)
@@ -481,7 +590,7 @@ finally:
             def do_CONNECT(self):
                 self.send_response(200)
                 self.end_headers()
-                fixtures.relay_page(self.connection, self.server)
+                fixtures.relay_page(self.connection, home if self.path == 'page.test:443' else self.server)
 
         front = self.stack.enter_context(fixtures.local_server(Front))
         front.page = home
@@ -497,7 +606,6 @@ finally:
             'proxy-groups': [dict(name='Choose', type='select', proxies=['Front'])],
             'rules': ['MATCH,Choose']}))
         self.client.import_source(str(path), 'local')
-        self.client.handle(dict(action='select', group='Choose', node='Front'))
         self.client.handle(dict(action='residential-profile', profile=dict(
             type='http', engine='xray', server='home.test', port=home.server_port,
             username='fixture', password='dummy')))
@@ -508,7 +616,10 @@ finally:
             pid = self.core.pid
             for _ in range(2):
                 self.client.handle(dict(action='check-residential', group='Choose'))
-                self.assertEqual(self.call('status')['residentialCheck']['result'], 'passed')
+                state = self.call('status')
+                self.assertEqual(state['residentialCheck']['result'], 'passed')
+                self.assertTrue(state['autoFront'])
+                self.assertEqual(state['currentNode'], 'Front')
                 self.assertEqual(self.core.pid, pid)
                 self.assertEqual(len(list(self.root.glob('core-*'))), 1)
                 self.assertFalse(self.client.session.confirmed_policy.xray)
@@ -850,6 +961,33 @@ finally:
         self.proxy_launch.assert_called_once()
         self.net.shutdown()
         self.assertEqual(agent.returncode, 0)
+
+    def test_proxy_lock_transient_errors(self):
+        # Simulate an edit between synchronize and lock, then contention.
+        (self.root / 'lock-status').write_text('3005,3002')
+        for _ in range(2):
+            self.assertTrue(self.call('connect')['connected'])
+            self.assertFalse(self.call('disconnect')['repair'])
+            self.assertEqual(self.snapshot(), self.original)
+            self.original['wifi']['HTTPPort'] += 1
+            self.save(self.original)
+        self.proxy_launch.assert_called_once()
+
+    def test_proxy_lock_failures_are_distinct_and_safe(self):
+        faults = self.root / 'lock-status'
+        for status, message, count in [(3002, '正在被修改', 5), (3005, '连续变化', 5), (1003, '权限', 1)]:
+            with self.subTest(status=status):
+                faults.write_text(','.join([str(status)] * count))
+                with self.assertRaisesRegex(backend.CoreError, message) as failed:
+                    self.call('connect')
+                self.assertEqual(failed.exception.code, f'proxy.lock.{status}')
+                self.assertFalse(self.net.journal.exists())
+                self.assertFalse(self.core.running)
+                self.assertEqual(self.snapshot(), self.original)
+        faults.unlink()
+        self.assertTrue(self.call('connect')['connected'])
+        self.assertFalse(self.call('disconnect')['repair'])
+        self.assertEqual(self.snapshot(), self.original)
 
     def test_proxy_authorization_denied(self):
         self.proxy_launch.side_effect = lambda *_: subprocess.Popen(['/usr/bin/false'])

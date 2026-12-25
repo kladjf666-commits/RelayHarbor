@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import http.client
 import socket
 import ssl
+import threading
 import time
 
 from dashboard_probe import IP_HOST, SITES, flow_summary, parse_ip
@@ -127,10 +128,45 @@ class Traffic:
         self.last = (now, down, up)
 
 
-def baseline():
-    """The only direct IP lookup, performed before starting the local proxy."""
+class OpeningProbe:
+    """Like Windows, seal the direct request before takeover, never wait for its reply."""
+    def __init__(self):
+        self.sealed = threading.Event()
+        self.pending = {'status': 'pending'}
+        self.deadline = time.monotonic() + 3.5
+        self.result = None
+        try:
+            threading.Thread(target=self._sample, name='ip-opening', daemon=True).start()
+        except RuntimeError:
+            self.result = {'status': 'failed'}
+
+    def _sample(self):
+        try:
+            value = baseline(self.sealed)
+        except Exception:
+            value = {'status': 'failed'}
+        if time.monotonic() < self.deadline:
+            self.result = value
+
+    def poll(self):
+        if self.result is not None:
+            return self.result
+        if time.monotonic() >= self.deadline:
+            self.sealed.set()
+            return {'status': 'timeout'}
+        return self.pending
+
+
+def baseline(sealed):
+    """Only an already submitted direct query may finish after takeover."""
     conn = http.client.HTTPSConnection(IP_HOST, timeout=3, context=ssl.create_default_context())
     try:
+        conn.auto_open = False
+        if sealed.is_set():
+            return {'status': 'timeout'}
+        conn.connect()
+        if sealed.is_set():
+            return {'status': 'timeout'}
         conn.request('GET', '/json', headers={'Connection': 'close', 'Accept-Encoding': 'identity',
                                               'Cache-Control': 'no-cache', 'User-Agent': 'RelayHarbor/macOS'})
         with conn.getresponse() as response:

@@ -38,7 +38,7 @@ if ((tun_lab)); then
         printf 'The local TUN lab needs a pinned arm64 Mihomo.\n' >&2
         exit 2
     }
-    if ((release)) && [[ -z "$output" ]]; then output="$PWD/build/acceptance/macos/1.0.1.noindex/RelayHarbor.app"; fi
+    if ((release)) && [[ -z "$output" ]]; then output="$PWD/build/acceptance/macos/1.0.5.noindex/RelayHarbor.app"; fi
     if [[ -z "$output" ]]; then output="$PWD/build/tun-lab/RelayHarbor-TUN.app"; fi
 fi
 if [[ -z "$output" ]]; then
@@ -74,8 +74,8 @@ if ((tun_lab)); then
 fi
 if ((release)); then
     /usr/bin/plutil -insert RelayHarborRelease -bool YES "$app/Contents/Info.plist"
-    /usr/bin/plutil -replace CFBundleShortVersionString -string 1.0.1 "$app/Contents/Info.plist"
-    /usr/bin/plutil -replace CFBundleVersion -string 19 "$app/Contents/Info.plist"
+    /usr/bin/plutil -replace CFBundleShortVersionString -string 1.0.5 "$app/Contents/Info.plist"
+    /usr/bin/plutil -replace CFBundleVersion -string 23 "$app/Contents/Info.plist"
     cp macos/{NOTICE.md,COPYING} "$resources/"
 fi
 /usr/bin/python3 -I -B -S macos/standalone/icons.py "$resources"
@@ -89,12 +89,17 @@ if [[ -n "$binary" ]]; then
 fi
 xcrun clang -std=c11 -D_DARWIN_C_SOURCE -Wall -Wextra -Werror -O2 -mmacosx-version-min=13.0 \
     macos/standalone/sockets.c -o "$resources/check-socket"
+mkdir -p "$app/Contents/Frameworks"
+xcrun clang -std=c11 -D_DARWIN_C_SOURCE -Wall -Wextra -Werror -O2 -mmacosx-version-min=13.0 \
+    -dynamiclib -install_name @rpath/SocketOwner.dylib macos/standalone/socket_owner.c \
+    -o "$app/Contents/Frameworks/SocketOwner.dylib"
+codesign --force --sign - "$app/Contents/Frameworks/SocketOwner.dylib"
 xcrun swiftc -target "$architecture-apple-macosx13.0" -O \
     macos/standalone/ClientModel.swift macos/standalone/{HelperChannel,Tools,Theme,AtlasMap,ApplicationCatalog,HomeConsole,RelayHarbor}.swift \
     -o "$app/Contents/MacOS/RelayHarbor"
 xcrun swiftc -target "$architecture-apple-macosx13.0" -O macos/standalone/vault.swift \
     -o "$resources/catalog-vault"
-cp macos/standalone/{backend,network,core,catalog,dashboard,ingress,browser,recovery,bridge,automation,app_updates}.py "$resources/"
+cp macos/standalone/{backend,network,core,lease,catalog,dashboard,ingress,browser,recovery,bridge,automation,app_updates}.py "$resources/"
 if [[ -n "$binary" ]]; then
     if ((tun_lab)); then
         sed -i '' 's/^TUN_LAB = False$/TUN_LAB = True/' "$resources/backend.py"

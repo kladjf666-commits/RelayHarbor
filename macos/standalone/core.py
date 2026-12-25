@@ -1,18 +1,14 @@
 """macOS process ownership and Mihomo session lifecycle."""
 
-import hashlib
+import ctypes
 import http.client
 import json
-import os
 import re
 import secrets
 import select
-import shutil
 import socket
-import struct
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -23,101 +19,34 @@ import core_api
 import routing
 import subscriptions
 from core_host import CoreError
+from lease import VERSION, private_environment
 
 HERE = Path(__file__).resolve().parent
 LOOPBACK = '127.0.0.1'
-VERSION = '1.19.35'
-ARCHITECTURES = {'arm64': 0x0100000C, 'x86_64': 0x01000007}
 
 
-def private_environment(directory):
-    return {
-        'HOME': str(directory), 'TMPDIR': str(directory),
-        'PATH': '/usr/bin:/bin', 'LANG': 'en_US.UTF-8',
-    }
-
-
-def verify_core(binary, digest, directory):
-    """Verify the actual private copy before executing it."""
-    if not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest):
-        raise CoreError('缺少有效的内核 SHA-256。')
-    target = directory / 'mihomo'
+def _load_socket_check():
+    # Use the identical libproc check in process. Never cache ownership.
     try:
-        shutil.copyfile(binary, target)
-        target.chmod(0o700)
-        with target.open('rb') as source:
-            header = source.read(8)
-            source.seek(0)
-            checksum = hashlib.sha256()
-            for chunk in iter(lambda: source.read(1024 * 1024), b''):
-                checksum.update(chunk)
-    except OSError:
-        raise CoreError('内核文件不可读取。') from None
-    if checksum.hexdigest() != digest:
-        raise CoreError('内核 SHA-256 不匹配。')
-    if (len(header) != 8 or struct.unpack('<II', header) !=
-            (0xFEEDFACF, ARCHITECTURES.get(os.uname().machine))):
-        raise CoreError('需要与本机架构一致的 macOS Mihomo 可执行文件。')
-    try:
-        result = subprocess.run([str(target), '-v'], cwd=directory, timeout=4, check=True,
-                                capture_output=True, env=private_environment(directory))
-    except (OSError, subprocess.SubprocessError):
-        raise CoreError('无法读取内核版本。') from None
-    version_line = result.stdout.decode('utf-8', 'replace').splitlines()
-    architecture = {'arm64': 'arm64', 'x86_64': 'amd64'}[os.uname().machine]
-    if not version_line or not re.fullmatch(
-            r'Mihomo(?: Meta)? v' + re.escape(VERSION) + ' darwin ' + architecture + r'(?: .*)?',
-            version_line[0]):
-        raise CoreError('需要 Mihomo v' + VERSION + ' 的 macOS 发行版。')
-    return target
+        library = ctypes.CDLL(str(HERE.parent / 'Frameworks' / 'SocketOwner.dylib'))
+        check = library.rh_owns
+        check.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int]
+        check.restype = ctypes.c_bool
+        return check
+    except (OSError, AttributeError):
+        return None
 
 
-def supervise(binary, digest, root):
-    """The lease is held by the backend. EOF also stops the child after a crash."""
-    try:
-        with tempfile.TemporaryDirectory(prefix='core-', dir=root) as name:
-            directory = Path(name)
-            plan = json.loads(sys.stdin.buffer.readline(8192))
-            lease_fd = plan.pop('_lease', None)
-            binary = verify_core(binary, digest, directory)
-            configuration = directory / 'config.yaml'
-            configuration.write_text(json.dumps(plan), encoding='utf-8')
-            configuration.chmod(0o600)
-            fd = plan['tun'].get('file-descriptor')
-            env = private_environment(directory)
-            if fd:
-                # Only the lease owner manages the system DNS cache.
-                env['PATH'] = '/var/empty'
-            with subprocess.Popen([str(binary), '-d', name, '-f', str(configuration)],
-                                  cwd=directory, env=env, pass_fds=(fd,) if fd else (),
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL) as child:
-                if fd:
-                    os.close(fd)
-                try:
-                    print(json.dumps({'pid': child.pid, 'directory': name}), flush=True)
-                    # Only the supervisor, never Mihomo, inherits the lease
-                    # control socket. Detect loss in either direction without UI polling.
-                    inputs = [sys.stdin] if lease_fd is None else [sys.stdin, lease_fd]
-                    while child.poll() is None:
-                        if select.select(inputs, [], [], 0.05)[0]:
-                            break
-                    else:
-                        if lease_fd is not None:
-                            with socket.socket(fileno=lease_fd) as lease:
-                                lease.shutdown(socket.SHUT_RDWR)
-                finally:
-                    if child.poll() is None:
-                        child.terminate()
-                        try:
-                            child.wait(timeout=1)
-                        except subprocess.TimeoutExpired:
-                            child.kill()
-                            child.wait()
-    except CoreError as exc:
-        print(json.dumps({'error': str(exc)}), flush=True)
-    except (OSError, ValueError):
-        print(json.dumps({'error': '无法启动独立内核。'}), flush=True)
+_socket_check = _load_socket_check()
+
+
+def socket_owned(tool, pid, port, peer=0):
+    if not pid or pid <= 1 or not port or not 1 <= port <= 65535 or not 0 <= peer <= 65535:
+        return False
+    if _socket_check is not None and tool == HERE / 'check-socket':
+        return _socket_check(pid, port, peer)
+    return subprocess.run([str(tool), str(pid), str(port), str(peer)],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1).returncode == 0
 
 
 def reserve(port):
@@ -152,6 +81,15 @@ def native_tun(fd, device, stack, mtu, ipv6, dns):
 
 
 class DarwinAPI(core_api.CoreAPI):
+    def close_all(self):
+        # Mihomo supports a single authenticated DELETE for this private core.
+        # The caller verifies the original IDs are gone, even on a lost reply.
+        try:
+            self._send('DELETE', '/connections')
+        except core_api.ControllerTimeout as exc:
+            if not exc.info.get('write_attempted'):
+                raise
+
     def load_config(self, payload, *, force=False):
         if isinstance(payload, dict):
             payload = json.dumps(self.host.payload(payload), ensure_ascii=False, allow_nan=False)
@@ -197,10 +135,7 @@ class Core:
     def owns(self, port, peer=0, *, wait=0):
         deadline = time.monotonic() + wait
         while self.running:
-            result = subprocess.run([str(self.socket_tool), str(self.pid), str(port), str(peer)],
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    timeout=1)
-            if result.returncode == 0:
+            if socket_owned(self.socket_tool, self.pid, port, peer):
                 return self.running
             if time.monotonic() >= deadline:
                 break
@@ -279,7 +214,7 @@ class Core:
                      'secret': self.control_secret})
         try:
             self.process = subprocess.Popen(
-                [sys.executable, '-I', '-B', '-S', str(HERE / 'backend.py'), '--supervise',
+                [sys.executable, '-I', '-B', '-S', str(HERE / 'lease.py'), '--supervise',
                  str(self.binary), self.digest, str(self.root)],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 pass_fds=inherited, env=private_environment(self.root))

@@ -200,8 +200,8 @@ struct AtlasMap: View {
             GeometryReader { geometry in
                 let size = geometry.size
                 let items = markers.sorted { $0.active && !$1.active }
-                let original = observation(state.origin, title: "连接前")
                 let exit = observation(state.dashboard["ip"], title: exitTitle)
+                let original = state.checkingExit ? nil : observation(state.origin, title: "连接前")
                 let measured = [exit, original].compactMap { $0 }
                 let sites = measured + items.map(\.site)
                 let hop = controls.tab == .route ? state.dashboard["ip"]?.viaNode.flatMap(geography.site) : nil
@@ -319,7 +319,7 @@ struct AtlasMap: View {
 
     private var footerHint: String {
         if controls.tab == .route && state.active != nil {
-            if state.ipPending { return "正在检测出口 IP…" }
+            if state.checkingExit { return "正在检测出口 IP…" }
             if let result = state.dashboard["ip"] {
                 if result.address == nil {
                     return "IPinfo " + result.summary + (state.automation["ip"] == true ? " · 将自动重试" : "")
@@ -360,8 +360,14 @@ struct AtlasMap: View {
                             controls.showNodes = false
                             controls.search = ""
                         } label: {
-                            Label(name, systemImage: name == current ? "checkmark.circle.fill" : "circle")
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            HStack {
+                                Label(name, systemImage: name == current ? "checkmark.circle.fill" : "circle")
+                                    .lineLimit(1)
+                                Spacer()
+                                if let delay = state.delays.first(where: { $0.node == name }) {
+                                    Text(delay.badge).font(.caption.monospacedDigit())
+                                }
+                            }
                         }
                         .disabled(!canChoose)
                     }

@@ -36,7 +36,7 @@ from network import Network
 from ingress import AppGate, MacPolicy, application, scope
 import subscription_fetch
 import subscriptions
-from core import DarwinAPI, Core, CoreError, VERSION, supervise
+from core import DarwinAPI, Core, CoreError, VERSION
 
 
 # Only an explicit --tun-lab build changes this constant in the staged copy.
@@ -70,6 +70,7 @@ class Client:
     def __init__(self, core, cancel, store, *, network_enabled=False):
         self.network = Network(core, cancel, enabled=network_enabled, tun_enabled=TUN_LAB)
         self.network.attach = self._restart_core
+        self.timings = None
         self.core = core
         self.cancel = cancel
         self.store = store
@@ -110,6 +111,7 @@ class Client:
         self.log = diagnostics.Timeline(store.root)
         self.updates = app_updates.Updates(store.root, store.test_key is None)
         self.automation = automation.Automation(self)
+        self.network.before_takeover = self.automation.seal_opening
         self.diagnosis = {}
         self.report = ''
         self.migration = None
@@ -292,7 +294,7 @@ class Client:
         records = dict(self.catalog, **{identifier: candidate})
         if self.session is not None:
             try:
-                next_live = self._apply(candidate, settings)
+                next_live = self._timed('policyMs', self._apply, candidate, settings)
             except Exception:
                 self._restore_current()
                 raise
@@ -347,6 +349,10 @@ class Client:
             selection = (old or {}).get(field)
             if selection in model.proxy_names():
                 candidate[field] = selection
+        if candidate.get('front') and old.get('autoFront'):
+            candidate['autoFront'] = True
+            if old.get('autoGroup') and choices.get(old['autoGroup']) == candidate['front']:
+                candidate['autoGroup'] = old['autoGroup']
         if old and old.get('front') and not candidate.get('front') and (
                 self.settings['enabled'] or self.settings['normal'] == 'global'):
             raise CoreError('刷新后固定节点已失效，保留原订阅。')
@@ -358,13 +364,13 @@ class Client:
     def _close_connections(self):
         connections = self.core.api.connections()
         previous = {item['id'] for item in connections.get('connections') or []}
-        for identifier in previous:
-            self.core.api.close_connection(identifier)
+        if previous:
+            self.core.api.close_all()
         if previous and any(item['id'] in previous for item in self.core.api.connections().get('connections') or []):
             self.disconnect()
             raise CoreError('旧连接未能关闭，已停止代理。')
 
-    def _select(self, group, node):
+    def _select(self, group, node, *, automatic=False):
         profile = self.profile
         definition = profile['model'].groups().get(group)
         if (definition is None or definition['type'] != 'select' or
@@ -374,6 +380,11 @@ class Client:
         updated = dict(previous, **{group: node})
         candidate = dict(profile, choices=updated)
         candidate['picked'] = group
+        candidate['autoFront'] = automatic
+        if automatic:
+            candidate['autoGroup'] = group
+        else:
+            candidate.pop('autoGroup', None)
         if node in profile['model'].proxy_names():
             candidate['front'] = node
             candidate.pop('residentialFront', None)
@@ -385,8 +396,8 @@ class Client:
         records = dict(self.catalog, **{self.active: candidate})
         policy = self.session.confirmed_policy if self.session else None
         if self.session is not None:
-            groups = self.core.verify_runtime(profile['model'], previous, policy)
-            old = groups[group]['now']
+            # _handle verified this exact snapshot before dispatching select.
+            old = self.live[group]['now']
             try:
                 self.core.api.select(group, node)
                 self._close_connections()
@@ -409,7 +420,7 @@ class Client:
         self.dashboard_results = {}
         self.traffic = dashboard.Traffic()
 
-    def preferences(self, request):
+    def preferences(self, request, *, automatic=False):
         action = request['action']
         settings = dict(self.settings)
         profile = None if self.profile is None else dict(self.profile)
@@ -417,6 +428,8 @@ class Client:
             if profile is None or request.get('node') not in profile['model'].proxy_names():
                 raise CoreError('请选择当前订阅中的节点。')
             profile['front'] = request['node']
+            profile['autoFront'] = automatic
+            profile.pop('autoGroup', None)
             profile.pop('residentialFront', None)
         if action == 'normal':
             mode = request.get('mode')
@@ -463,7 +476,8 @@ class Client:
         if not profile or not self.settings['residential'] or mode == 'direct':
             raise CoreError('请先配置住宅代理，并在首页选择规则或全局模式。')
         strict = self.browser.record or any(row['policy'] == 'residential' for row in self.settings['apps'])
-        if not enabled and (profile.get('residentialFront') or not profile.get('front')):
+        infer_front = not enabled and not profile.get('front')
+        if not enabled and profile.get('residentialFront'):
             raise CoreError('请到「节点」选定共用的固定节点。')
         self.home_check = {}
         model = profile['model']
@@ -486,7 +500,11 @@ class Client:
                 else:
                     owner.start()
                     self._check_cancel()
-                    payload = subscriptions.ConfigSession(owner, owner.api).preflight(model).payload
+                    session = subscriptions.ConfigSession(owner, owner.api)
+                    payload = session.preflight(model, delay_only=infer_front).payload
+                if infer_front:
+                    node = self.automation.initial_front(owner, model.proxy_names(), CHECK_URL)
+                    profile = dict(profile, front=node)
                 self._check_cancel()
                 policy = self._policy(profile, candidate, owner)
                 policy.isolated_check = not native and policy.follow_selection and policy.profile['type'] == 'http'
@@ -576,7 +594,10 @@ class Client:
                     raise CoreError('住宅检测后无法核验原配置，已断开。') from None
         self._check_cancel()
         if not enabled:
-            self.preferences(dict(action='residential', enabled=True, mode=mode))
+            request = dict(action='residential', enabled=True, mode=mode)
+            if infer_front:
+                request['node'] = profile['front']
+            self.preferences(request, automatic=infer_front)
         self.checked_leaves = leaves
         self.home_check = dict(result='passed', path='、'.join(tested))
 
@@ -653,6 +674,7 @@ class Client:
                 'normal': self.settings['normal'], 'residentialMode': self.settings['mode'],
                 'residentialEnabled': self.settings['enabled'], 'residentialCheck': self.home_check,
                 'residential': residential_policy.profile_public(self.settings['residential']),
+                'autoFront': (profile or {}).get('autoFront', False), 'autoGroup': (profile or {}).get('autoGroup'),
                 'front': (profile or {}).get('front'), 'legacyFront': (profile or {}).get('residentialFront'),
                 'proxies': profile['model'].proxy_names() if profile else [],
                 'dashboard': self.dashboard_results, 'flows': self.traffic.flows,
@@ -661,14 +683,28 @@ class Client:
                                    'kind': record['kind'], 'updated': record.get('updated'), 'usage': record.get('usage')}
                                   for identifier, record in self.catalog.items()]}
 
+    def _timed(self, phase, operation, *args, **kwargs):
+        if self.timings is None:
+            return operation(*args, **kwargs)
+        started = time.monotonic()
+        try:
+            return operation(*args, **kwargs)
+        finally:
+            self.timings[phase] = round((time.monotonic() - started) * 1000)
+
     def handle(self, request):
         action = request.get('action')
+        started = time.monotonic()
+        self.timings = {} if action in ('connect', 'select', 'front', 'switch-takeover') else None
+        success = False
         opening = action == 'connect' and not self.session and self.profile and self.automation.options['updates']
         if opening:
             self.updates.begin()
         before = self.automation.before(action)
         try:
             self._handle(request)
+            success = True
+            self.automation.seal_opening()
             if opening and self.session:
                 self.updates.begin(self.core, paired=True)
             elif action == 'switch-takeover' and self.session and self.automation.options['updates']:
@@ -679,6 +715,10 @@ class Client:
             raise
         finally:
             self.automation.after(before)
+            if self.timings is not None:
+                self.log.emit('route.timing', action=action, success=success, takeover=self.network.mode,
+                              elapsedMs=round((time.monotonic() - started) * 1000), **self.timings)
+                self.timings = None
 
     def _handle(self, request):
         action = request.get('action')
@@ -727,7 +767,7 @@ class Client:
                     self.traffic = dashboard.Traffic()
             self.updates.tick(self.core if self.session else None, self.automation.options['updates'])
             self.automation.tick(request.get('visible', True), request.get('group', ''),
-                                 request.get('networkChanged') is True)
+                                 request.get('networkChanged') is True, request.get('allNodes') is True)
             return
         if action == 'automation':
             self.automation.configure(request.get('options'))
@@ -847,7 +887,7 @@ class Client:
                 apps.append(row)
             self._publish(self.catalog, self.active, dict(self.settings, apps=apps))
         elif action == 'switch-takeover':
-            self._switch_takeover(request)
+            self._timed('takeoverMs', self._switch_takeover, request)
         elif action == 'connect':
             if self.session is not None or self.profile is None:
                 raise CoreError('请先导入订阅，并确认当前处于断开状态。')
@@ -866,22 +906,25 @@ class Client:
                     self.gate = AppGate(self.core, port, self.settings['apps'])
                     port = 0
                 if self.network.pending == 'tun':
-                    self.network.confirm('tun', port)
+                    self._timed('takeoverMs', self.network.confirm, 'tun', port)
                     return
-                self.core.start(port)
+                self._timed('coreMs', self.core.start, port)
                 self._check_cancel()
                 self.session = subscriptions.ConfigSession(self.core, self.core.api)
-                self.live = self._apply(self.profile)
+                self.live = self._timed('policyMs', self._apply, self.profile)
                 self._arm()
                 # Both takeovers require an explicit mode on the power switch.
                 if self.network.pending != 'local':
                     self._check_cancel()
-                    self.network.confirm(self.network.pending, self.gate.port if self.gate else self.core.port)
+                    self._timed('takeoverMs', self.network.confirm, self.network.pending,
+                                self.gate.port if self.gate else self.core.port)
             except Exception:
                 self.disconnect()
                 raise
         elif action == 'disconnect':
             self.disconnect()
+        elif action == 'auto-front':
+            self.automation.choose_front(request.get('group', ''), request.get('mode'))
         elif action == 'select':
             if self.profile is None:
                 raise CoreError('请先导入订阅。')
@@ -988,12 +1031,6 @@ def serve(client, cancel):
 
 def main():
     os.umask(0o077)
-    if len(sys.argv) == 3 and sys.argv[1] == '--bridge':
-        bridge.supervise(sys.argv[2])
-        return
-    if len(sys.argv) == 5 and sys.argv[1] == '--supervise':
-        supervise(*sys.argv[2:])
-        return
     if len(sys.argv) not in (6, 7):
         raise SystemExit(2)
     root, binary, digest, socket_tool, vault_tool = sys.argv[1:6]

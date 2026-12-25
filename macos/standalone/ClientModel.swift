@@ -56,6 +56,10 @@ struct Delay: Decodable {
     let milliseconds: Int?
     let httpStatus: Int?
 
+    var badge: String {
+        milliseconds.map { String($0) + " ms" } ?? (status == "timeout" ? "超时" : "失败")
+    }
+
     var text: String {
         switch status {
         case "success": return "\(node) · \(milliseconds ?? 0) ms"
@@ -97,6 +101,7 @@ struct DashboardResult: Decodable {
     var summary: String {
         if status == "ok", let ms { return "\(ms) ms" }
         switch status {
+        case "pending": return "检测中"
         case "ok": return "已查询"
         case "redirect": return "重定向 · HTTP \(http ?? 0)"
         case "limited": return "受限 · HTTP \(http ?? 0)"
@@ -171,12 +176,20 @@ struct ClientState: Decodable {
     var favorites: [String] = []
     var picked: String?
     var homeDelay: Delay?
+    var speedPending: [String] = []
+    var pickingFront = false
+    var autoFront = false
+    var autoGroup: String?
+    func automatic(in group: Group?) -> Bool {
+        autoFront && (pinned || (autoGroup != nil && autoGroup == group?.name))
+    }
     var speedTotal = 0
     var speedDone = 0
     var measuring: Bool { speedTotal > 0 }
     var speedProgress: String { "\(speedDone)/\(speedTotal)" }
     var currentNode = ""
     var ipPending = false
+    var checkingExit: Bool { ipPending && dashboard["ip"] == nil }
     var previous: DashboardResult?
     var origin: DashboardResult?
     var pinned: Bool { routeMode == "global" || residentialEnabled }
@@ -199,8 +212,16 @@ struct ClientState: Decodable {
     var pending = "local"
     var repair = false
     var networkWarning = ""
-    var takeoverTitle: String {
-        switch takeover {
+    // The next connection's selection is independent of the idle backend mode.
+    static let defaultTakeover = "system"
+    func selectedTakeover(_ preference: String, ready: Bool) -> String {
+        if connected { return takeover }
+        if ready && !networkAvailable { return "local" }
+        return preference
+    }
+    var takeoverTitle: String { takeoverTitle(for: takeover) }
+    func takeoverTitle(for mode: String) -> String {
+        switch mode {
         case "system": return "系统代理"
         case "tun": return tunDevice.map { "TUN · " + $0 } ?? "TUN"
         default: return "手动代理"
@@ -239,7 +260,7 @@ struct ClientState: Decodable {
         if verifiedHomeIP { return "住宅出口已确认" }
         if checkResult == "passed" { return "上次检测通过" }
         if homeDelay?.status == "success" { return "住宅全程测速通过" }
-        if ipPending { return "正在检测出口" }
+        if checkingExit { return "正在检测出口" }
         if let homeDelay { return homeDelay.text }
         if let ip = dashboard["ip"] {
             return ip.address == nil ? "出口检测" + ip.summary : "本次查询未确认经过住宅"
@@ -252,7 +273,7 @@ struct ClientState: Decodable {
         if !residentialEnabled { return "已连接" }
         if !checkResult.isEmpty && checkResult != "passed" { return "检测失败" }
         if verifiedHomeIP || checkResult == "passed" || homeDelay?.status == "success" { return "已连接" }
-        if ipPending { return "检测中" }
+        if checkingExit { return "代理已开" }
         if homeDelay != nil || dashboard["ip"] != nil { return "出口未确认" }
         return "住宅待测"
     }
@@ -316,6 +337,56 @@ private struct Reply: Decodable {
     let error: String?
 }
 
+/// NWPathMonitor can report the same usable path repeatedly while macOS
+/// applies proxy settings. Track only routing inputs, never log their values.
+struct NetworkChanges {
+    private var last: [String]?
+    private var latest: [String]?
+    private var offlineSince: TimeInterval?
+    private var forced = false
+    private var due: TimeInterval?
+
+    static func signature(_ path: NWPath) -> [String]? {
+        guard path.status == .satisfied else { return nil }
+        let interfaces = path.availableInterfaces.filter {
+            path.usesInterfaceType($0.type) && $0.type != .loopback
+        }.map { $0.name }.sorted()
+        let gateways = path.gateways.map { String(describing: $0) }.sorted()
+        return interfaces + gateways + [path.supportsIPv4 ? "4" : "", path.supportsIPv6 ? "6" : ""]
+    }
+
+    mutating func observe(_ value: [String]?, at now: TimeInterval) {
+        guard let value else {
+            if offlineSince == nil { offlineSince = now }
+            return
+        }
+        if let since = offlineSince, now - since >= 1 { forced = true }
+        let restored = offlineSince != nil
+        offlineSince = nil
+        guard latest != value || restored else { return }
+        if last == nil { last = value }
+        latest = value
+        due = forced || value != last ? now + 1 : nil
+    }
+
+    mutating func wake(at now: TimeInterval) {
+        forced = true
+        due = now + 1
+    }
+
+    mutating func acknowledge() {
+        last = latest
+        forced = false
+        due = nil
+    }
+
+    mutating func consume(at now: TimeInterval) -> Bool {
+        guard offlineSince == nil, let due, now >= due else { return false }
+        acknowledge()
+        return true
+    }
+}
+
 final class ClientModel: ObservableObject {
     @Published private(set) var state = ClientState()
     @Published private(set) var error: String?
@@ -333,6 +404,8 @@ final class ClientModel: ObservableObject {
     private var request: Int?
     private var backgroundRequest = false
     @Published private(set) var connecting = false
+    @Published private(set) var lastRouteTiming = ""
+    private var routeRequest: (title: String, started: TimeInterval)?
     private var requestedTunnel = false
     var startingTunnel: Bool {
         (connecting && requestedTunnel) || (deferred?.1["takeover"] as? String == "tun")
@@ -342,9 +415,8 @@ final class ClientModel: ObservableObject {
     private var shutdownCompletion: (() -> Void)?
     private var timer: Timer?
     private let pathMonitor = NWPathMonitor()
-    private var pathReady = false
-    private var refreshIP = false
-    var visibleGroup: (() -> String?)?
+    private var networkChanges = NetworkChanges()
+    var visibleGroup: (() -> (group: String, allNodes: Bool)?)?
     private var lastSnapshot = Date.distantPast
 
     init(resources: URL, root: URL, testKey: URL? = nil) {
@@ -384,15 +456,14 @@ final class ClientModel: ObservableObject {
         if testKey == nil {
             pathMonitor.pathUpdateHandler = { [weak self] path in
                 guard let self else { return }
-                if self.pathReady && path.status == .satisfied { self.networkChanged() }
-                self.pathReady = true
+                self.networkChanges.observe(NetworkChanges.signature(path), at: ProcessInfo.processInfo.systemUptime)
             }
             pathMonitor.start(queue: .main)
         }
         var nextPoll = Date.distantPast
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            guard let self, self.state.measuring || Date() >= nextPoll else { return }
-            nextPoll = Date().addingTimeInterval(1.95)
+            guard let self, self.state.measuring || self.state.ipPending || Date() >= nextPoll else { return }
+            nextPoll = Date().addingTimeInterval(self.state.speedPending.isEmpty ? 1.95 : 0.95)
             let updates = self.state.updates
             let due = self.state.automation["updates"] == true && updates.due > 0 &&
                 Date().timeIntervalSince1970 >= Double(updates.due)
@@ -401,19 +472,29 @@ final class ClientModel: ObservableObject {
             if !self.state.flows.isEmpty && Date().timeIntervalSince(self.lastSnapshot) >= 6 {
                 self.state.flows = []
             }
-            let group = self.visibleGroup?()
-            self.send("status", ["visible": group != nil, "group": group ?? ""])
+            self.pollVisible()
         }
     }
 
+    func pollVisible() {
+        let scope = visibleGroup?()
+        send("status", ["visible": scope != nil, "group": scope?.group ?? "", "allNodes": scope?.allNodes ?? false])
+    }
+
     func networkChanged() {
-        guard state.connected, state.automation["ip"] == true else { return }
+        guard state.active != nil else { return }
         // Coalesce path and wake notifications, including during a route change.
-        refreshIP = true
+        networkChanges.wake(at: ProcessInfo.processInfo.systemUptime)
     }
 
     func send(_ action: String, _ fields: [String: Any] = [:]) {
         guard ready, !closing else { return }
+        var fields = fields
+        let titles = ["connect": "开启代理", "switch-takeover": "切换接管", "select": "切换节点", "front": "切换前置"]
+        if titles[action] != nil && fields["clicked"] == nil {
+            // Preserve the time of the click if a background poll is in flight.
+            fields["clicked"] = ProcessInfo.processInfo.systemUptime
+        }
         let background = ["status", "check-updates", "measure", "measure-group", "measure-all", "measure-home",
                           "quick-speed", "cancel-speed"].contains(action)
         if request != nil {
@@ -422,6 +503,11 @@ final class ClientModel: ObservableObject {
                 busy = !background
             }
             return
+        }
+        if let title = titles[action], let started = fields.removeValue(forKey: "clicked") as? TimeInterval {
+            routeRequest = (title, started)
+        } else {
+            routeRequest = nil
         }
         importingHTTPS = action == "import" && fields["kind"] as? String == "https"
         // Speed commands only schedule/cancel work. Allow a user action to
@@ -435,9 +521,8 @@ final class ClientModel: ObservableObject {
         cancelling = false
         if action != "status" { error = nil }
         var payload = fields
-        if action == "status" && refreshIP {
-            payload["networkChanged"] = state.connected
-            refreshIP = false
+        if action == "status", networkChanges.consume(at: ProcessInfo.processInfo.systemUptime) {
+            payload["networkChanged"] = true
         }
         payload["action"] = action
         payload["id"] = nextID
@@ -502,12 +587,20 @@ final class ClientModel: ObservableObject {
             }
             if let updated = reply.state {
                 if backgroundRequest { lastSnapshot = Date() }
-                if !updated.connected { refreshIP = false }
+                // The backend already began a fresh probe after takeover.
+                if connecting && reply.error == nil && updated.connected {
+                    networkChanges.acknowledge()
+                }
                 state = updated
                 if !closing && process.isRunning { ready = true }
             }
             if let message = reply.error { error = message }
             if reply.id == request || reply.id == nil {
+                if let timing = routeRequest {
+                    let elapsed = ProcessInfo.processInfo.systemUptime - timing.started
+                    lastRouteTiming = timing.title + (reply.error == nil ? "完成" : "失败") + String(format: " · %.2f 秒", elapsed)
+                    routeRequest = nil
+                }
                 if importingHTTPS && reply.error == nil && reply.state != nil { importedHTTPS += 1 }
                 importingHTTPS = false
                 request = nil

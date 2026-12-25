@@ -205,7 +205,7 @@ def with_ca(self, payload, **kwargs):
 backend.DarwinAPI.load_config = with_ca
 if use_fixture == 'True':
     backend.dashboard.IP_HOST = 'page.test'
-    backend.dashboard.baseline = lambda: dict(status='ok', address='origin')
+    backend.dashboard.baseline = lambda sealed: dict(status='ok', address='origin')
     context = ssl.create_default_context(cadata=ca)
     ssl.create_default_context = lambda: context
     initialize = backend.automation.Automation.__init__
@@ -365,7 +365,7 @@ class Standalone(unittest.TestCase):
             bad = json.loads(path.read_text())
             bad['proxies'][1].update(type='ss', cipher='test-invalid-cipher', password='dummy')
             path.write_text(json.dumps(bad))
-            client.call('refresh', subscription=active, error='控制接口返回错误')
+            client.call('refresh', subscription=active, error='加载节点配置失败（HTTP 400）')
             self.assertTrue(client.call('probe', url=url, expected='B')['probe'])
             self.assertEqual(direct.hits, 0)
 
@@ -597,7 +597,7 @@ class Standalone(unittest.TestCase):
             observe('1.1.1.1', True)
             client.call('residential', enabled=False, mode='rule')
             observe('8.8.8.8', False)
-            self.assertEqual((ordinary.lookups, chained.lookups), (3, 2))
+            self.assertEqual((ordinary.lookups, chained.lookups), (2, 1))
             client.call('residential', enabled=True, mode='rule')
             observe('1.1.1.1', True)
             self.assertFalse(client.call('disconnect')['dashboard'])
@@ -742,7 +742,11 @@ class Standalone(unittest.TestCase):
             client.call('import', source=str(path), kind='local')
             client.call('residential-profile', profile=dict(type='http', server='home.test', port=home.server_port,
                                                              username='fixture', password='dummy'))
-            client.call('check-residential', group='Video', error='共用')
+            a.offline = True
+            state = client.call('check-residential', group='Video')
+            self.assertTrue(state['autoFront'] and state['residentialEnabled'])
+            self.assertEqual((state['front'], state['residentialCheck']['path']), ('B', 'B'))
+            client.call('residential', enabled=False, mode='rule')
             client.call('select', group='Switch', node='A')
             a.offline = True
             state = client.call('check-residential', group='Video', error='普通节点')
@@ -878,7 +882,8 @@ class Standalone(unittest.TestCase):
             state = client.call('disconnect')
             self.assertFalse(state['connected'] or state['speedTotal'])
             self.assertLess(time.monotonic() - start, 3)
-            self.assertFalse(client.call('status')['delays'])
+            # The cancelled A result cannot overwrite the completed B sample.
+            self.assertEqual([r['node'] for r in client.call('status')['delays']], ['B'])
 
     def test_process_matrix(self):
         import shutil
@@ -1231,7 +1236,7 @@ class Standalone(unittest.TestCase):
             self.assertNotIn('LOCALAPPDATA', str(error.exception))
             api.load_config.assert_not_called()
 
-    def test_full_client_default_is_local(self):
+    def test_full_client_starts_disconnected(self):
         # Read initial status in a fresh, empty directory. No vault operation,
         # network request, permission dialog or system write is involved.
         result = subprocess.run([PYTHON, '-I', '-B', '-S', RESOURCES / 'backend.py',

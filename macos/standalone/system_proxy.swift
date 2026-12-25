@@ -4,7 +4,7 @@ import SystemConfiguration
 
 typealias Proxy = [String: Any]
 typealias Services = [String: Proxy]
-enum Failure: Error { case access, conflict, invalid, storage, verify, changed }
+enum Failure: Error { case access, conflict, invalid, storage, verify, changed, preferences(Int32) }
 
 let kinds = ["HTTP", "HTTPS", "SOCKS"]
 func tuple(_ kind: String) -> [String] { ["Enable", "Proxy", "Port"].map { kind + $0 } }
@@ -24,6 +24,23 @@ protocol Store {
     func effective(_ expected: Proxy) -> Bool
     func lock() throws
     func unlock()
+}
+
+// SCPreferencesLock rejects a previously read session if the on-disk
+// signature has changed. Discard the old snapshot before every transaction,
+// including restore. Only retry before a lock is acquired or a write occurs.
+func lockPreferences(_ prefs: SCPreferences, attempt: () -> Int32) throws {
+    var status = Int32(kSCStatusFailed)
+    for delay: useconds_t in [0, 25_000, 50_000, 100_000, 200_000] {
+        if delay > 0 { usleep(delay) }
+        SCPreferencesSynchronize(prefs)
+        status = attempt()
+        if status == kSCStatusOK { return }
+        guard status == kSCStatusStale || status == kSCStatusPrefsBusy else {
+            throw Failure.preferences(status)
+        }
+    }
+    throw Failure.preferences(status)
 }
 
 final class NetworkStore: Store {
@@ -55,8 +72,11 @@ final class NetworkStore: Store {
     }
 
     func lock() throws {
-        guard SCPreferencesLock(prefs, false) else { throw Failure.access }
-        SCPreferencesSynchronize(prefs)
+        try lockPreferences(prefs) {
+            if SCPreferencesLock(prefs, false) { return 0 }
+            let error = SCError()
+            return error == 0 ? Int32(kSCStatusFailed) : error
+        }
     }
 
     func unlock() { SCPreferencesUnlock(prefs) }
@@ -160,6 +180,7 @@ struct Session {
 #if FIXTURE
 final class FixtureStore: Store {
     let file: URL
+    private lazy var prefs = SCPreferencesCreate(nil, "RelayHarborFixture" as CFString, file.path as CFString)!
     init(_ file: URL) { self.file = file }
     func snapshot() throws -> Services {
         guard let result = try PropertyListSerialization.propertyList(from: Data(contentsOf: file),
@@ -175,7 +196,19 @@ final class FixtureStore: Store {
         !FileManager.default.fileExists(atPath: file.deletingLastPathComponent()
             .appendingPathComponent("override").path)
     }
-    func lock() throws {}
+    func lock() throws {
+        // Use real SCPreferences caches for the temporary plist only. Simulate
+        // the privileged lock's signature check without system writes.
+        let faults = file.deletingLastPathComponent().appendingPathComponent("lock-status")
+        var sequence = (try? String(contentsOf: faults, encoding: .utf8))?
+            .split(separator: ",").compactMap { Int32($0) } ?? []
+        try lockPreferences(prefs) {
+            if !sequence.isEmpty { return sequence.removeFirst() }
+            let fresh = SCPreferencesCreate(nil, "FixtureReader" as CFString, file.path as CFString)!
+            return SCPreferencesGetSignature(prefs) as Data? == SCPreferencesGetSignature(fresh) as Data?
+                ? 0 : Int32(kSCStatusStale)
+        }
+    }
     func unlock() {}
 }
 #endif
@@ -339,7 +372,8 @@ func runDaemon(_ store: Store, _ receipt: URL, user: uid_t, hash: String) throws
                 try Session(store: store, receipt: receipt).restore()
             }
             try runSession(store, receipt, allowTunnel: true)
-        } catch Failure.conflict { try? respond("PAC") }
+        } catch Failure.preferences(let status) { try? respond("PREFS " + String(status)) }
+          catch Failure.conflict { try? respond("PAC") }
           catch Failure.invalid { try? respond("EMPTY") }
           catch {}
         let null = open("/dev/null", O_RDWR)
@@ -390,6 +424,7 @@ do {
         try connectBackend(args[2], pid, uid)
         try runSession(store, root.appendingPathComponent("lease.plist"), allowTunnel: command == "serve-tun")
     } else { exit(2) }
-} catch Failure.conflict { try? respond("PAC"); exit(3) }
+} catch Failure.preferences(let status) { try? respond("PREFS " + String(status)); exit(5) }
+catch Failure.conflict { try? respond("PAC"); exit(3) }
 catch Failure.invalid { try? respond("EMPTY"); exit(4) }
 catch { exit(5) }

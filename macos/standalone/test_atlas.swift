@@ -5,6 +5,45 @@ import SwiftUI
 struct AtlasRegression {
     @MainActor static func main() throws {
         _ = NSApplication.shared
+        // Self-generated notifications around first connection must not
+        // invalidate a probe which is already using the new path.
+        var changes = NetworkChanges()
+        changes.observe(["en0", "gateway-A"], at: 0)
+        changes.observe(["en0", "gateway-B"], at: 0.2)
+        changes.acknowledge()
+        for second in 1...6 {
+            changes.observe(["en0", "gateway-B"], at: Double(second))
+            precondition(!changes.consume(at: Double(second)))
+        }
+        changes.observe(["en1"], at: 7)
+        changes.observe(["en0", "gateway-B"], at: 7.5)
+        precondition(!changes.consume(at: 9))
+        changes.observe(["en1"], at: 10)
+        changes.observe(["en1", "gateway-C"], at: 10.7)
+        precondition(!changes.consume(at: 11))
+        precondition(changes.consume(at: 12))
+        precondition(!changes.consume(at: 14))
+        changes.observe(nil, at: 15)
+        changes.observe(["en1", "gateway-C"], at: 17)
+        precondition(changes.consume(at: 18.1))
+        changes.wake(at: 19)
+        changes.wake(at: 19.4)
+        precondition(changes.consume(at: 21))
+        precondition(!changes.consume(at: 22))
+        var startup = ClientState()
+        let initial = ClientState.defaultTakeover
+        precondition(startup.selectedTakeover(initial, ready: false) == "system")
+        precondition(startup.selectedTakeover(initial, ready: true) == "local")
+        startup.networkAvailable = true
+        startup.tunLab = true
+        precondition(!startup.connected && startup.selectedTakeover(initial, ready: true) == "system")
+        precondition(startup.takeoverTitle(for: initial) == "系统代理")
+        for mode in ["local", "tun"] {
+            precondition(startup.selectedTakeover(mode, ready: true) == mode)
+        }
+        startup.connected = true
+        startup.takeover = "tun"
+        precondition(startup.selectedTakeover(initial, ready: true) == "tun")
         let controls = AtlasControls()
         var state = ClientState()
         state.active = "fixture"
@@ -13,6 +52,9 @@ struct AtlasRegression {
         state.front = "香港 02"
         state.proxies = ["香港 01", "香港 02", "伦敦", "英国", "日本", "美国", "新加坡", "台湾"]
         precondition(state.connectionTitle == "住宅待测")
+        state.ipPending = true
+        precondition(state.connectionTitle == "代理已开" && !state.verifiedHomeIP)
+        state.ipPending = false
         state.homeDelay = Delay(node: "住宅全程", status: "success", milliseconds: 219, httpStatus: nil)
         precondition(state.connectionTitle == "已连接" && !state.verifiedHomeIP)
         state.homeDelay = nil
@@ -26,6 +68,9 @@ struct AtlasRegression {
         let exit = try ip(#"{"status":"ok","address":"fixture","coords":[45.5,-122.7],"location":"US · Oregon · Portland","residential":true,"viaNode":"香港 02","at":"12:30:45"}"#)
         state.dashboard["ip"] = exit
         precondition(state.verifiedHomeIP && state.connectionTitle == "已连接")
+        state.ipPending = true
+        precondition(!state.checkingExit && state.connectionTitle == "已连接")
+        state.ipPending = false
         state.residentialCheck = ["result":"residential"]
         precondition(state.connectionTitle == "检测失败")
         state.residentialCheck = [:]

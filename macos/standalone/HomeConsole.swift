@@ -88,7 +88,7 @@ struct HomeConsole: View {
     private var power: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 16) {
-                Text(state.connectionTitle).font(.system(size: 26, weight: .bold)).foregroundStyle(.white)
+                Text(connecting && !state.connected ? "正在开启" : state.connectionTitle).font(.system(size: 26, weight: .bold)).foregroundStyle(.white)
                 Button {
                     if state.connected { send("disconnect", [:]) }
                     else if active == nil { open(.subscriptions) }
@@ -121,6 +121,9 @@ struct HomeConsole: View {
         }
         if !state.connected && state.automation["ip"] == true { return "连接前，IPinfo 可见原网络公网 IP" }
         if !state.connected { return "需在应用内手动填写代理地址" }
+        if state.residentialEnabled && state.connectionTitle == "代理已开" {
+            return state.takeoverTitle + " · 正在核实住宅出口"
+        }
         let engine = state.takeover != "tun" && state.residential?.engine == "xray" ? "Xray" : "Mihomo"
         let label = state.residentialEnabled ? engine + " 住宅已加载" : "Mihomo " + state.version
         if state.takeover == "tun" { return state.takeoverTitle + " · " + label }
@@ -189,7 +192,8 @@ struct HomeConsole: View {
             heading("线路选择", "NodeCell") {
                 Button { if options.isEmpty { open(.nodes) } else { dropdown = true } } label: {
                     HStack(spacing: 4) {
-                        Text(current ?? "选择节点").lineLimit(1).frame(maxWidth: 92)
+                        Text(state.pickingFront ? "优选中…" : state.automatic(in: group) ? "自动选择" : current ?? "选择节点")
+                            .lineLimit(1).frame(maxWidth: 92)
                         Image(systemName: "chevron.down").font(.caption2)
                     }
                 }
@@ -220,7 +224,7 @@ struct HomeConsole: View {
                                 Text(name.isEmpty ? (index == 0 ? "节点列表" : "—") : (current == name ? "✓ " : "") + name)
                                 if !name.isEmpty || index == 0 {
                                     if name.isEmpty { Text("查看") }
-                                    else { LatencyBadge(delay: delay) }
+                                    else { LatencyBadge(delay: delay, pending: state.speedPending.contains(name)) }
                                 }
                             }
                         }.buttonStyle(.plain).disabled(busy || (index > 0 && name.isEmpty)).help(name)
@@ -233,11 +237,11 @@ struct HomeConsole: View {
     private var ip: some View {
         let result = state.dashboard["ip"]
         let automatic = state.automation["ip"] == true
-        let pending = state.ipPending || (automatic && connecting)
+        let pending = state.checkingExit || (automatic && connecting)
         return VStack(alignment: .leading, spacing: 6) {
             heading(result?.residential == true ? "住宅出口 IP" : "出口 IP", "IPCell") {
                 Button(pending ? "检测中…" : "重新检测") { send("dashboard", ["key": "ip"]) }
-                    .disabled(!state.connected || busy || pending)
+                    .disabled(!state.connected || busy || state.ipPending || pending)
             }
             HStack {
                 Text(result?.address.map { revealIP ? $0 : "•••.•••.•••.•••" } ?? (pending ? "正在检测出口…" : "—"))
@@ -265,6 +269,7 @@ struct HomeConsole: View {
         let result = state.dashboard["ip"]
         let time = result?.at.map { " · " + $0 } ?? ""
         guard let previous = state.previous else { return (automatic ? "自动检测" : "IPinfo") + time }
+        if previous.status == "pending" { return "正在检测连接前 IP" }
         guard let address = previous.address else { return "切换前检测" + previous.summary + time }
         let title = result?.address.map { $0 == address ? "出口未变" : "出口已变化" } ?? "等待出口对比"
         return revealIP ? title + " · 上次 " + address : title + time
@@ -379,7 +384,7 @@ struct HomeConsole: View {
                              : "已设置 \(state.apps.count) 个应用").foregroundStyle(Color.meta)
                     }
                     Spacer()
-                    if residential && state.residential != nil && state.fixedNode != nil && state.routeMode != "direct" {
+                    if residential && state.residential != nil && !state.proxies.isEmpty && (state.residentialEnabled || state.legacyFront == nil) && state.routeMode != "direct" {
                         Button(state.residentialEnabled ? "关闭住宅" : "开启住宅") {
                             if state.residentialEnabled { send("residential", ["enabled": false, "mode": mode]) }
                             else { send("check-residential", ["group": group?.name ?? ""]) }

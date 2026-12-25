@@ -14,7 +14,7 @@ import subscriptions
 TARGETS = ('https://cp.cloudflare.com/generate_204', 'https://www.gstatic.com/generate_204')
 DEFAULTS = dict(speed=True, ip=True, nodes=False, subscriptions=False, refresh=False, updates=True)
 IP_INTERVAL = 60
-CHANGES = {'select', 'activate', 'front', 'normal', 'residential', 'check-residential', 'refresh', 'import'}
+CHANGES = {'auto-front', 'select', 'activate', 'front', 'normal', 'residential', 'check-residential', 'refresh', 'import'}
 
 
 def current(client):
@@ -131,10 +131,11 @@ class SpeedBatch:
         self.lock = threading.Lock()
         self.apis = set()
         self.rows = queue.SimpleQueue()
+        self.nodes = tuple(nodes)
         self.total = len(nodes) + int(bool(home))
         self.done = 0
         self.error = None
-        self.thread = threading.Thread(target=self.run, name='manual-speed', daemon=True,
+        self.thread = threading.Thread(target=self.run, name='node-speed', daemon=True,
                                        args=(core, model, live, nodes, url, home))
         self.thread.start()
 
@@ -194,11 +195,13 @@ class Automation:
         self.allowed = client.store.test_key is None
         self.options = {**DEFAULTS, **client.settings.get('automation', {})}
         self.jobs = {}
-        self.manual = None
+        self.manual = self.background = None
+        self.background_scope = None
+        self.pick = None
         self.route = None
         self.cache = {}
         self.home = None
-        self.origin = self.previous = None
+        self.opening = self.origin = self.previous = None
         self.message = ''
         self.review = False
         self.due = self.retry = self.refresh_due = 0
@@ -208,7 +211,14 @@ class Automation:
         self.cooldown = 0
         self.backup_offset = 0
 
+    def cancel_background(self):
+        job, self.background = self.background, None
+        if job:
+            job.cancel()
+
     def cancel_speed(self):
+        self.cancel_background()
+        self.pick = None
         job, self.manual = self.manual, None
         if job:
             job.cancel()
@@ -224,8 +234,8 @@ class Automation:
             self.home = None
         self.manual = SpeedBatch(c.core, c.profile['model'], bool(c.session), nodes, url, home)
 
-    def read_speed(self):
-        job = self.manual
+    def read_speed(self, background=False):
+        job = self.background if background else self.manual
         if not job:
             return
         finished = not job.thread.is_alive()
@@ -241,9 +251,77 @@ class Automation:
             job.done += 1
         self.client.delays = self.results()
         if finished:
+            if background:
+                self.background = None
+                if job.error:
+                    self.retry = time.monotonic() + 10
+                return
             self.manual = None
+            pick, self.pick = self.pick, None
             if job.error:
                 raise CoreError(job.error)
+            if pick is not None and not self.interrupt.is_set():
+                self.choose_front(*pick, measured=True)
+
+    def fastest(self, names):
+        candidates = set(names)
+        scores = [(row['milliseconds'], row['node']) for row in self.results()
+                  if row['node'] in candidates and row['status'] == 'success']
+        return min(scores)[1] if scores else None
+
+    def initial_front(self, owner, names, url):
+        # Use the same owner as the residential preflight, including in TUN.
+        node = self.fastest(names)
+        if node:
+            return node
+        deadline = time.monotonic() + 5
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for offset in range(0, len(names), 6):
+                self.client._check_cancel()
+                timeout = min(4000, int((deadline - time.monotonic()) * 1000))
+                if timeout < 500:
+                    break
+                batch = names[offset:offset+6]
+                self.remember(pool.map(lambda n: measure(owner, n, url, timeout), batch))
+                self.client.delays = self.results()
+                node = self.fastest(batch)
+                if node:
+                    return node
+        raise CoreError('未测到可用的前置节点，已保留原线路。')
+
+    def choose_front(self, group='', mode=None, measured=False):
+        c = self.client
+        if not c.profile or not isinstance(group, str) or mode not in (None, 'global'):
+            raise CoreError('请先选择订阅和线路。')
+        model = c.profile['model']
+        names = model.proxy_names()
+        if group:
+            definition = model.groups().get(group)
+            if not definition or definition['type'] != 'select' or mode or c.settings['enabled']:
+                raise CoreError('请选择手动策略组。')
+            members = set(model.expected_group_members(definition))
+            names = [n for n in names if n in members]
+        if not names:
+            raise CoreError('没有可供自动选择的具体节点。')
+        node = self.fastest(names)
+        if not node:
+            if measured:
+                names = [n for n in names if n not in self.cache]
+            if not names:
+                raise CoreError('未测到可用节点，已保留原线路。')
+            self.start_speed(names[:6], TARGETS[0])
+            self.pick = (group, mode)
+            return
+        c._check_cancel()
+        if group:
+            c._select(group, node, automatic=True)
+        else:
+            c.preferences(dict(action='normal' if mode else 'front', mode=mode, node=node), automatic=True)
+        # A cached choice can resolve to the existing node, which also clears
+        # the dashboard. Schedule exactly one new observation for either path.
+        self.after((self.observed or {}) if c.session else None)
+        self.message = '自动选择 · ' + node
+        self.cooldown = 0
 
     def configure(self, options):
         if not isinstance(options, dict) or any(k not in DEFAULTS or type(v) is not bool for k, v in options.items()):
@@ -264,7 +342,23 @@ class Automation:
         if job:
             job[0].set()
 
+    def seal_opening(self):
+        if self.opening:
+            self.opening.sealed.set()
+
+    def collect_opening(self):
+        task = self.opening
+        if task and self.origin is task.pending:
+            value = task.poll()
+            if value is not task.pending:
+                self.origin = value
+                if self.previous is task.pending:
+                    self.previous = value
+                self.opening = None
+
     def clear_ip(self):
+        self.seal_opening()
+        self.opening = None
         self.cancel_job('ip')
         self.origin = self.previous = self.observed = None
         self.client.dashboard_results.pop('ip', None)
@@ -300,30 +394,32 @@ class Automation:
 
     def before(self, action):
         c = self.client
+        if action in CHANGES and c.session:
+            self.collect_ip()
+        if action in ('auto-front', 'check-residential'):
+            self.read_speed(background=True)
         if action in CHANGES or action in ('connect', 'disconnect', 'remove'):
             self.invalidate(keep_ip=action not in CHANGES and action != 'disconnect')
         elif action in ('measure', 'measure-group', 'measure-all', 'quick-speed', 'measure-home'):
-            for key in ('speed', 'home'):
-                self.cancel_job(key)
+            self.cancel_background()
+            self.cancel_job('home')
             self.retry = time.monotonic() + 10
         if not self.allowed or not self.options['ip']:
             return
-        opening = action == 'connect' and not c.session and c.profile
-        if not opening and not (c.session and action in CHANGES):
-            return
-        result = []
-        fetch = dashboard.baseline if opening else self.make_ip_probe()
+        if action == 'connect' and not c.session and c.profile:
+            self.clear_ip()
+            self.opening = dashboard.OpeningProbe()
+            return self.opening.pending
+        if c.session and action in CHANGES and action != 'auto-front':
+            # A new request cannot reliably describe the old route once we
+            # start switching. Use its last confirmed sample, if any.
+            return self.observed or {}
 
-        def observe():
-            try:
-                result.append(fetch())
-            except Exception:
-                result.append({'status': 'failed'})
-
-        thread = threading.Thread(target=observe, daemon=True)
-        thread.start()
-        thread.join(3.5)
-        return result[0] if result else {'status': 'timeout'}
+    def collect_ip(self):
+        ip = self.jobs.get('ip')
+        if ip and not ip[2].is_alive():
+            del self.jobs['ip']
+            self.record_ip(ip[1][0] if ip[1] else {'status': 'failed'})
 
     def make_ip_probe(self):
         c = self.client
@@ -347,28 +443,36 @@ class Automation:
 
     def update_ip(self, before, network_changed, schedule_ip):
         c = self.client
-        groups = tuple(sorted((name, row.get('now')) for name, row in c.live.items()))
+        # A pinned front bypasses subscription groups, even when Mihomo
+        # re-ranks them after startup. Only track groups that can affect IP.
+        groups = ()
+        if c.session:
+            policy = c.session.confirmed_policy
+            uses_groups = (policy.residential_mode == 'rule' and not policy.follow_selection
+                           if policy.residential_enabled else policy.normal_mode == 'rule')
+            if uses_groups:
+                groups = tuple(sorted((name, row.get('now')) for name, row in c.live.items()))
         route = (self.route, groups, c.network.mode)
         changed = route != self.ip_route or network_changed or before is not None
         self.ip_route = route
-        if not c.session:
-            self.clear_ip()
-            return
         if network_changed:
-            self.cancel_speed()
+            self.invalidate()
+            self.retry = self.cooldown = 0
+            self.cache.clear()
+            c.delays = []
             # Keep the connection-time baseline, invalidate prior health evidence.
             self.home = None
             c.home_check = {}
-            self.cancel_job('home')
+        if not c.session:
+            self.clear_ip()
+            return
         if changed:
             self.cancel_job('ip')
             c.dashboard_results.pop('ip', None)
-            if before and before.get('address'):
-                self.previous = before
+            if before is not None:
+                self.previous = before or None
             elif self.observed:
                 self.previous = self.observed
-            elif before and not self.previous:
-                self.previous = before
             self.observed = None
             self.ip_due = self.ip_failures = 0
         if (schedule_ip and self.allowed and self.options['ip'] and 'ip' not in self.jobs
@@ -380,9 +484,7 @@ class Automation:
         self.after(schedule_ip=False)
         self.cancel_job('ip')
         fetch = self.make_ip_probe()
-        result = fetch()
-        self.client._check_cancel()
-        self.record_ip(result)
+        self.submit('ip', lambda stop: fetch())
 
     def after(self, before=None, network_changed=False, schedule_ip=True):
         c = self.client
@@ -394,16 +496,16 @@ class Automation:
             c.diagnosis = {}
             self.invalidate()
             self.home = None
-            if not old or old[:3] != route[:3]:
+            if not old or old[:2] != route[:2]:
                 self.cache.clear()
-                c.delays = []
-            else:
-                c.delays = self.results()
+                self.cooldown = self.retry = 0
             if c.session and (not old or not old[2]):
                 self.origin = before
             c.log.emit('route', connected=bool(c.session), mode=c.settings['normal'],
                        residential=c.settings['enabled'], node=diagnostics.clean(route[-1][0])[:128])
+        c.delays = self.results()
         self.update_ip(before, network_changed, schedule_ip)
+        self.collect_opening()
 
     def remember(self, rows):
         now = time.monotonic()
@@ -476,13 +578,11 @@ class Automation:
                     return key, name, entry['name']
         return None
 
-    def tick(self, visible=True, group_name='', network_changed=False):
+    def tick(self, visible=True, group_name='', network_changed=False, all_nodes=False):
         self.after(network_changed=network_changed)
         self.read_speed()
-        ip = self.jobs.get('ip')
-        if ip and not ip[2].is_alive():
-            del self.jobs['ip']
-            self.record_ip(ip[1][0] if ip[1] else {'status': 'failed'})
+        self.read_speed(background=True)
+        self.collect_ip()
         c = self.client
         if not self.allowed or not c.profile or c.network.pending != 'local':
             return
@@ -494,9 +594,7 @@ class Automation:
             if stop.is_set() or not results:
                 continue
             value = results[0]
-            if key == 'speed':
-                self.remember(value)
-            elif key == 'home':
+            if key == 'home':
                 self.set_home(value)
             elif key == 'health':
                 status, proposal = value
@@ -511,11 +609,11 @@ class Automation:
                 self.message = {'healthy': '前置正常', 'review': '前置未响应，15 秒后复测',
                                 'unavailable': '没有可用的备用节点，保留原线路'}[status]
                 c.log.emit('watch.check', status=status)
-        c.delays = self.results()
         model = c.profile['model']
         node, group = current(c)
-        if (self.options['nodes'] and c.session and node and now >= max(self.due, self.cooldown) and
-                'health' not in self.jobs):
+        automatic = c.profile.get('autoFront') and (not group or c.profile.get('autoGroup') == group)
+        if ((self.options['nodes'] or automatic) and not self.manual and c.session and node
+                and now >= max(self.due, self.cooldown) and 'health' not in self.jobs):
             backups = [(k, v['model']) for k, v in c.catalog.items()
                        if k != c.active and self.options['subscriptions']]
             self.due = now + 30
@@ -528,33 +626,28 @@ class Automation:
                 return
         if self.manual or not self.options['speed'] or not visible:
             return
-        if now >= self.retry and 'speed' not in self.jobs:
+        scope = None if all_nodes else group_name or group
+        if self.background and self.background_scope != scope:
+            self.cancel_background()
+            self.retry = 0
+        if now >= self.retry and not self.background:
             # Bound each batch so a manual change can preempt a large group.
-            selected = model.groups().get(group_name or group)
+            selected = model.groups().get(scope)
             members = model.expected_group_members(selected) if selected else model.proxy_names()
             candidates = set(members)
             stars = [n for n in c.profile.get('favorites', []) if n in candidates]
             names = list(dict.fromkeys([node, *stars, *members]))
-            if not group_name:
-                names = [n for n in names if n][:3]
             known = set(model.proxy_names())
-            pending = [n for n in names if n in known and self.cache.get(n, (0,))[0] <= now][:8]
+            # Unseen rows go before expired ones so long lists cannot starve.
+            missing = [n for n in names if n in known and n not in self.cache]
+            expired = [n for n in names if n in known and n in self.cache and self.cache[n][0] <= now]
+            pending = (missing + sorted(expired, key=lambda n: self.cache[n][0]))[:80]
             if pending:
-                live = bool(c.session)
-                def batch(stop):
-                    def run(owner):
-                        def one(name):
-                            if stop.is_set():
-                                raise InterruptedError
-                            return measure(owner, name, TARGETS[0])
-                        with ThreadPoolExecutor(max_workers=4) as workers:
-                            return list(workers.map(one, pending))
-                    if live:
-                        return run(c.core)
-                    with testing_core(c.core, model) as temp:
-                        return run(temp)
-                self.retry = now + 4
-                self.submit('speed', batch)
+                # Use the cancellable, streaming manual test path. A slow node
+                # must not hide completed rows or block a later TUN startup.
+                self.retry = now + 2
+                self.background_scope = scope
+                self.background = SpeedBatch(c.core, model, bool(c.session), pending, TARGETS[0], None)
         if c.session and c.settings['enabled'] and (not self.home or self.home[0] <= now):
             name = self.chain()
             if name:
@@ -570,8 +663,11 @@ class Automation:
                      dict(result, node='住宅全程'))
 
     def view(self):
+        speed = self.manual or self.background
         return dict(speedTotal=self.manual.total if self.manual else 0,
                     speedDone=self.manual.done if self.manual else 0,
+                    speedPending=speed.nodes if speed else (),
+                    pickingFront=self.pick is not None,
                     automation=self.options, watch=self.message, origin=self.origin,
                     previous=self.previous, ipPending='ip' in self.jobs, currentNode=current(self.client)[0],
                     homeDelay=self.home[1] if self.home and self.home[0] > time.monotonic() else None)

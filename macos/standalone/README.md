@@ -1,6 +1,8 @@
-# 独立 Mac 客户端 Mac1.0.1
+# 独立 Mac 客户端
 
-[正式版发布构建](../BUILD.md)使用 `--release`，包含 TUN、住宅、应用分流和[更新检测](app_updates.py)。[发布验收](../docs/validation-1.0.1.md)列出测试范围。下方未加参数的命令仅构建普通开发包。开发交接见 [接手文档](../HANDOFF.md)，用户操作见 [Mac 使用指南](../README.md)。打包脚本只使用本机文件，产物采用本地临时签名。未做 Developer ID 签名、公证或 Intel 实机验证。
+当前版本为 [Mac1.0.5](https://github.com/kladjf666-commits/RelayHarbor/releases/tag/mac-1.0.5)，详细变更见[接手文档](../HANDOFF.md)。
+
+[正式版发布构建](../BUILD.md)使用 `--release`，包含 TUN、住宅、应用分流和[更新检测](app_updates.py)。[发布验收](../docs/validation-1.0.5.md)列出测试范围。下方未加参数的命令仅构建普通开发包。开发交接见 [接手文档](../HANDOFF.md)，用户操作见 [Mac 使用指南](../README.md)。打包脚本只使用本机文件，产物采用本地临时签名。未做 Developer ID 签名、公证或 Intel 实机验证。
 
 ## 从仓库根目录构建
 
@@ -21,7 +23,7 @@ open build/RelayHarbor.app
 
 ## 应用包内容
 
-普通带内核的构建默认输出 `build/RelayHarbor.app`，内含系统代理助手。只有 `--tun-lab` 额外打包 sing-tun。启动后默认仅使用本机端口，选定系统代理后打开连接开关即可接管，TUN 未开放。使用 0.1 版或旧 NetworkLab 的用户应先完全退出旧版，两者共用存档与独占锁。
+普通带内核的构建默认输出 `build/RelayHarbor.app`，内含系统代理助手。`--release` 和 `--tun-lab` 额外打包 sing-tun。启动时保持断开，默认选中系统代理，打开连接开关才会接管。不支持系统接管的会话只提供手动代理。使用 0.1 版或旧 NetworkLab 的用户应先完全退出旧版，两者共用存档与独占锁。
 
 打包脚本从内核所在目录的 `../Resources/resources` 读取 `Country.mmdb` 和 `geosite.dat`，也可用 `--geo-dir DIR` 指定本机目录。两份文件必须匹配 [共享订阅模块](../../windows/subscriptions.py) 的 SHA-256。缺失或校验不符会中止构建，保留已有应用。运行时从应用包按需复制到独立内核的私有目录，预检和提交时再次校验。订阅不能选择数据库路径或更新地址。
 
