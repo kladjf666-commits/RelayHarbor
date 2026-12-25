@@ -117,8 +117,10 @@ def _link(line):
     _require(kind in ('ss','vless','trojan','hysteria2'))
     authority, _, query = body.partition('?')
     params = {}
-    for key, value in parse_qsl(query, keep_blank_values=True, strict_parsing=True,
-                                max_num_fields=48, errors='strict'):
+    # Python 3.9's strict parser treats an absent query as a malformed field.
+    fields = parse_qsl(query, keep_blank_values=True, strict_parsing=True,
+                       max_num_fields=48, errors='strict') if query else ()
+    for key, value in fields:
         _require(key and key not in params and not re.search(r'[\x00-\x1f\x7f]', value))
         params[key] = value
     if kind == 'ss' and '@' not in authority:

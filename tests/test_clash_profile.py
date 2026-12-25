@@ -67,7 +67,15 @@ class Profiles(t06.T06Fixture):
         self.assertFalse(payload['ipv6'])
         self.assertEqual(payload['bind-address'],'127.0.0.1')
         self.assertNotIn('external-controller',payload)
-        self.assertNotIn('tcp-concurrent',payload)
+        # The desktop compiler fixes both speed flags. Neither value may
+        # come from the source or be enabled by the deny-only preflight.
+        opposite = cm.normalize_subscription(dict(original, **{'tcp-concurrent': False, 'unified-delay': False}))
+        self.assertEqual(payload, routing.compile_subscription(opposite, 18789))
+        preflight = routing.compile_subscription(result, 18789, deny_only=True)
+        for key in ('tcp-concurrent', 'unified-delay'):
+            self.assertNotIn(key, result.to_dict())
+            self.assertNotIn(key, preflight)
+            self.assertIs(payload[key], True)
         self.assertEqual(payload['rules'],before['rules'])
         self.assertEqual(payload['dns'],before['dns'])
         self.assertTrue(result.needs_country and result.needs_sites)
@@ -99,6 +107,20 @@ class Profiles(t06.T06Fixture):
                     session.preflight(m)
                 self.assertEqual(err.exception.code,'geo_missing')
                 api.load_config.assert_not_called()
+
+    def test_geosite_rules_require_managed_database(self):
+        doc = cm.parse_source(t06.yaml_doc())
+        doc['rules'] = ['GEOSITE,google,DIRECT', 'MATCH,REJECT']
+        with self.assertRaises(cm.ConfigError):
+            cm.normalize(doc)
+        model = cm.normalize_subscription(doc)
+        self.assertTrue(model.needs_sites)
+        self.assertFalse(model.needs_country)
+        self.assertEqual(cm.normalize(model.to_dict(), allow_geo=True).rules, doc['rules'])
+        for tag in ('', '../outside', 'https://example.test', 'malformed,tag'):
+            doc['rules'][0] = f'GEOSITE,{tag},DIRECT'
+            with self.assertRaises(cm.ConfigError):
+                cm.normalize_subscription(doc)
 
     def test_geo_staged_from_fixed_path(self):
         host=SimpleNamespace(directory=str(self.dir))

@@ -5,6 +5,7 @@ import ipaddress
 import re
 import time
 import socket
+import sys
 import urllib.parse
 
 import browser_proxy
@@ -25,6 +26,8 @@ class StrictIngress:
         try:
             if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            if sys.platform == "darwin":
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind(('127.0.0.1', port))
             sock.setblocking(False)
             self.server = await asyncio.start_server(self.accept, sock=sock, limit=16384)

@@ -1,13 +1,14 @@
 # RelayHarbor
 
-导入代理订阅，选择节点，再决定哪些应用使用住宅 IP。Windows 和 Android 都能独立连接，无需另装 Clash。
+导入代理订阅，选择节点，再决定哪些应用使用住宅 IP。Windows、Android 和 macOS 都能独立连接，无需另装 Clash。
 
 | 设备 | 下载 | 安装方式 |
 | --- | --- | --- |
 | Windows x64 | [1.1.1 正式版](https://github.com/kladjf666-commits/RelayHarbor/releases/download/windows-1.1.1/RelayHarbor-1.1.1-Windows-x64.zip) | 解压整个 ZIP，打开 `RelayHarbor.exe` |
 | Android 10 及以上 | [1.0.1 手机包](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.0.1/RelayHarbor-1.0.1-arm64-v8a.apk) · [x86_64 模拟器包](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.0.1/RelayHarbor-1.0.1-x86_64.apk) | 同签名旧版可直接覆盖安装 |
+| macOS 13 及以上 · Apple Silicon | [Mac1.0 正式版](https://github.com/kladjf666-commits/RelayHarbor/releases/download/mac-1.0/RelayHarbor-1.0-macOS-arm64.zip) | 安装 Apple 命令行工具，解压后将 RelayHarbor.app 放入「应用程序」。本地签名，未公证。 |
 
-macOS 独立版尚未发布。请自备可信的订阅，使用住宅 IP 时还需准备住宅代理地址、端口及认证信息。
+请自备可信的订阅，使用住宅 IP 时还需准备住宅代理地址、端口及认证信息。
 
 ## Windows 快速连接
 
@@ -56,6 +57,14 @@ Firefox 按个人配置绑定。先完全退出 Firefox，再选择含 `prefs.js
 - 在「设置 → 自动化」开启「节点连续失效时自动切换」。需要备用订阅时，再勾选「全部节点失效时切换订阅」。两项默认关闭。当前订阅全部节点复测失败后，才会查找其他订阅中可用的节点。
 - 自动对比出口 IP 默认开启。连接前会直接向 IPinfo 查询公网 IP，连接后及切换节点前后按分流规则查询。可在「设置 → 自动化」关闭。地图上的节点位置是估算值。
 - HTTPS 订阅可手动刷新。开启定时刷新后，客户端在运行且断开连接时每 24 小时检查一次。
+
+## macOS 快速连接
+
+1. [下载 Mac1.0 与校验文件](https://github.com/kladjf666-commits/RelayHarbor/releases/tag/mac-1.0)。确认系统已安装 Apple 命令行工具，完全退出旧版再替换应用，保留现有存档。
+2. 导入订阅，选择节点，在首页选择「手动代理」「系统代理」或「TUN」后连接。可在连接中切换。首次接管需要 macOS 管理员授权。
+3. TUN 由一个 Mihomo 处理，协议栈可在「设置 → TUN 高级设置」修改。更新检查默认开启，连接前直连 GitHub，连接成功后再经本机代理检查。可在「设置」关闭或手动检查。
+
+[Mac 使用与更新](macos/README.md) · [构建](macos/BUILD.md) · [版本验收](macos/docs/validation-1.0.md)
 
 ## Android 快速连接
 

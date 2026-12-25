@@ -665,6 +665,9 @@ def _parse_rule_text(rule, field):
     if kind == 'GEOIP':
         if len(fields) < 3 or not re.fullmatch('[A-Za-z]{2}', fields[1].strip()):
             _error(field, 'GeoIP 规则需要两位国家代码', 'rule')
+    elif kind == 'GEOSITE':
+        if len(fields) != 3 or not re.fullmatch('[A-Za-z0-9@_-]{1,64}', fields[1].strip()):
+            _error(field, 'GeoSite 规则需要有效的离线域名分类', 'rule')
     elif kind not in RULE_TYPES:
         _error(field, '不支持的规则或缺少离线分流资源', 'rule')
     if kind in ('MATCH', 'FINAL') and len(fields) != 2:
@@ -707,6 +710,8 @@ def _validate_rule(rule, field, *, known_targets, subrules, rule_providers, allo
     kind, fields, index, target = _parse_rule_text(rule, field)
     if kind == 'GEOIP' and not allow_geo:
         _error(field, '当前入口没有离线国家数据库', 'rule')
+    if kind == 'GEOSITE' and not allow_geo:
+        _error(field, '当前入口没有离线域名数据库', 'rule')
     if kind == 'SUB-RULE':
         if target not in subrules:
             _error(field, '引用了未知子规则', 'rule')
@@ -925,8 +930,8 @@ def normalize(parsed, *, allow_geo=False):
         _error('$.rules[{}]'.format(len(rules) - 1), '最后一条规则必须是 MATCH 或 FINAL', 'rule')
 
     dns = _validate_dns(data['dns'], allow_geo=allow_geo) if 'dns' in data else None
-    country_rules = any(r.partition(',')[0].strip().upper() == 'GEOIP'
-                        for block in (rules, *sub_rules.values()) for r in block)
+    rule_kinds = {r.partition(',')[0].strip().upper()
+                  for block in (rules, *sub_rules.values()) for r in block}
     # Mihomo can enable country filtering by default when a fallback is configured.
     country_dns = bool(dns and (dns.get('fallback-filter', {}).get('geoip', False)
                                or (dns.get('fallback') and dns.get('fallback-filter', {}).get('geoip', True))))
@@ -936,5 +941,5 @@ def normalize(parsed, *, allow_geo=False):
         proxies=proxies, proxy_groups=groups, rules=copy.deepcopy(rules),
         sub_rules=sub_rules, proxy_providers=proxy_providers,
         rule_providers=rule_providers, dns=dns, hosts=hosts,
-        generated_group=generated_group, needs_country=country_rules or country_dns,
-        needs_sites=bool(dns and dns.get('fallback-filter', {}).get('geosite')))
+        generated_group=generated_group, needs_country='GEOIP' in rule_kinds or country_dns,
+        needs_sites='GEOSITE' in rule_kinds or bool(dns and dns.get('fallback-filter', {}).get('geosite')))

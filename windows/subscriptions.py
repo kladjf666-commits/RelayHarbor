@@ -168,6 +168,9 @@ _GEO_FILES = {
 
 
 def _stage_geo(host, model):
+    # The macOS host supplies its signed bundle path. No subscription field or
+    # remote URL participates in choosing the database or its expected hash.
+    bundled = getattr(host, 'geo_directory', None)
     for needed, name in ((model.needs_country, 'Country.mmdb'), (model.needs_sites, 'geosite.dat')):
         if not needed:
             continue
@@ -177,19 +180,25 @@ def _stage_geo(host, model):
                 raise OSError()
             dest = Path(directory) / name
             if not dest.exists():
-                base = Path(os.environ.get('LOCALAPPDATA') or Path.home())
-                source = base / 'RelayHarbor' / 'geo' / name
-                if source.is_symlink() or source.stat().st_size > 32 * 1024 * 1024:
+                if bundled is not None:
+                    source = Path(bundled) / name
+                else:
+                    base = Path(os.environ.get('LOCALAPPDATA') or Path.home())
+                    source = base / 'RelayHarbor' / 'geo' / name
+                if source.is_symlink() or not source.is_file() or source.stat().st_size > 32 * 1024 * 1024:
                     raise OSError()
                 data = source.read_bytes()
                 if hashlib.sha256(data).hexdigest() != _GEO_FILES[name]:
                     raise OSError()
                 with dest.open('xb') as output:
                     output.write(data)
-            if (dest.is_symlink() or dest.stat().st_size > 32 * 1024 * 1024 or
+            if (dest.is_symlink() or not dest.is_file() or dest.stat().st_size > 32 * 1024 * 1024 or
                     hashlib.sha256(dest.read_bytes()).hexdigest() != _GEO_FILES[name]):
                 raise OSError()
         except OSError:
+            if bundled is not None:
+                raise config_model.ConfigError(
+                    f'离线数据库 {name} 缺失、无法读取或校验失败，请检查应用包。', code='geo_missing') from None
             raise config_model.ConfigError(
                 '缺少或无法校验离线分流文件 %LOCALAPPDATA%\\RelayHarbor\\geo\\' + name +
                 '，已停止加载，未下载资源。', code='geo_missing') from None

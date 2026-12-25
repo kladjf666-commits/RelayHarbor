@@ -117,9 +117,9 @@ def restore_prefs(text,record):
 
 
 @contextmanager
-def change(record, install):
+def change(record, install, *, lock_profile=None):
     prefs,user,lock,identity=files(record['directory'])
-    with exclusive(lock):
+    with (lock_profile or exclusive)(lock):
         before=prefs.read_bytes()
         content=user.read_bytes() if user.exists() else None
         data=content or b''
