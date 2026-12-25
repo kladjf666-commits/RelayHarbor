@@ -456,7 +456,8 @@ namespace RelayHarbor.Standalone {
             (probe.homeTarget==(atlasGroup??atlasCurrent)||
              (probe.homeTarget==resolved&&state.atlas!=null&&state.atlas.homeFront==resolved));
         if(chain&&!verified)hint=live?"仅绘制已知前置 · 住宅出口未定位":"住宅出口未定位 · 线路示意";
-        if(exit.HasValue)hint=verified?"住宅查询出口 · 仅代表本次查询":chain?"IPinfo 查询出口 · 未确认当前住宅链":"查询出口仅代表 IPinfo 请求";
+        if(exit.HasValue)hint=verified?"住宅查询出口 · "+IPProvider(probe)+" · 仅代表本次查询":
+            chain?IPProvider(probe)+" 查询出口 · 未确认当前住宅链":"查询出口仅代表 "+IPProvider(probe)+" 请求";
         if(chain&&atlasTab==1)hint="住宅 IP 跟随所选节点";
         if(chain&&atlasTab==0&&probe!=null&&probe.status=="pending")hint="正在查询出口位置…";
         var text=Get<TextBlock>("AtlasTrail");text.Text=trail;text.ToolTip=scope+" · "+trail;
@@ -464,7 +465,7 @@ namespace RelayHarbor.Standalone {
             "。起点按连接前 IP 近似定位，节点城市按名称匹配。":"。起点仅为示意，节点城市按名称匹配。")+"滚轮缩放，拖动平移，双击聚焦。";
         Get<Button>("AtlasList").Content=atlasOptions.Count==0||atlasLocked?"选择节点":"所有节点 · "+atlasOptions.Count;
         world.Update(pins.Values.ToList(),applied&&(!live||flows!=null),live,exit,verified,
-            exit.HasValue?RedactForDiagnostics(probe.location):"",!busy&&!expired,
+            exit.HasValue?(String.IsNullOrWhiteSpace(probe.location)?IPProvider(probe):RedactForDiagnostics(probe.location)):"",!busy&&!expired,
             IPLocationPoint(origin),origin==null?"":origin.location,IPLocationPoint(previous),
             previous==null?"":previous.location);
     }

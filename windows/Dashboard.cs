@@ -51,6 +51,10 @@ namespace RelayHarbor.Standalone {
             case "pending":return item.queued?"排队中":"检测中…";
             case "redirect":return "重定向";
             case "limited":return item.http>0?"HTTP "+item.http:"探测请求被拒绝";
+            case "ip_rate_limit":return "查询限流";
+            case "ip_http":return "查询站 HTTP "+item.http;
+            case "ip_invalid":return "查询响应异常";
+            case "ip_route_changed":return "出口路径不一致";
             case "ok":return item.ms+" ms";
             case "response":return "HTTP "+item.http;
             case "timeout":return "超时";
@@ -133,6 +137,9 @@ namespace RelayHarbor.Standalone {
         return "首页 HEAD /  ·  HTTP "+item.http+"  ·  "+item.ms+" ms\n"+why+
             "\n浏览器通常使用 GET，可能访问不同路径或携带登录信息。\n本次结果无法判断网页登录或聊天是否可用。";
     }
+    static string IPProvider(StProbe ip){
+        return ip!=null&&ip.ipSource=="ipwho.is"?"ipwho.is":"IPinfo";
+    }
     void RenderProbes(){
         RenderLinks();
         bool connected=state!=null&&state.connected&&!expired;
@@ -152,10 +159,15 @@ namespace RelayHarbor.Standalone {
         address.ToolTip=revealedIP;
         address.FontSize=revealedIP!=null&&revealedIP.Length>18?15:19;
         var loc=Get<TextBlock>("IPLocation");
+        string source=IPProvider(ip);
         loc.Text=valid?(ip.version+"   "+(String.IsNullOrEmpty(ip.location)?"位置未知":ip.location)):
+            ip!=null&&ip.status=="ip_rate_limit"?source+" 限流，请稍后重试":
+            ip!=null&&ip.status=="ip_route_changed"?"备用查询与原路径不符，未采用":
+            ip!=null&&(ip.status=="ip_http"||ip.status=="ip_invalid")?source+" 未返回有效出口信息":
             connected?"通过当前代理端口查询，结果取决于分流规则":"连接代理后可手动查询出口地址";
-        loc.ToolTip=valid&&!String.IsNullOrEmpty(ip.timezone)?loc.Text+" · "+ip.timezone:loc.Text;
-        Get<TextBlock>("IPOrg").Text=valid?(String.IsNullOrEmpty(ip.organization)?"服务商未知":ip.organization):"数据来源  ·  IPinfo";
+        loc.ToolTip=valid?loc.Text+(String.IsNullOrEmpty(ip.timezone)?"":" · "+ip.timezone)+
+            (source=="ipwho.is"?"\nIPinfo 限流，已通过当前代理改用 ipwho.is":"\n数据来源 · IPinfo"):loc.Text;
+        Get<TextBlock>("IPOrg").Text=valid?(String.IsNullOrEmpty(ip.organization)?"服务商未知":ip.organization):"数据来源  ·  "+source;
         bool automatic=state!=null&&state.watch!=null&&state.watch.automatic;
         var previous=automatic&&connected?state.watch.previous:null;
         var origin=automatic&&connected?state.watch.origin:null;

@@ -87,7 +87,7 @@ class TestT12 {
             foreach(var btn in CardButtons(VisualTreeHelper.GetChild(root,i)))yield return btn;
     }
     static void Preview(){
-        var s=new StState{betaVersion="1.2.2",coreVersion="v1.19.35",status="idle",mode="rule",modeLabel="规则",
+        var s=new StState{betaVersion="1.2.3",coreVersion="v1.19.35",status="idle",mode="rule",modeLabel="规则",
             systemProxy=new StSysProxy{status="idle",adapterAvailable=true},
             residential=new StResidential{mode="rule",status="idle",apps=new StResApp[0]}};
         Dictionary<string,object> last=null;
@@ -109,12 +109,12 @@ class TestT12 {
         Check(!ui.Get<Button>("StartupRestore").IsEnabled&&!ui.Get<Button>("RecoveryContinue").IsEnabled,"no stale recovery action");
         foreach(var old in new[]{"CheckTun","MigratePreview","RecoveryInfo","SettingsScope","BetaBadge","LinkHint"})
             Check(ui.Win.FindName(old)==null,"removed "+old);
-        Check(ui.Win.Title=="RelayHarbor 1.2.2","single version");
+        Check(ui.Win.Title=="RelayHarbor 1.2.3","single version");
         s.supportsNodeLinks=true;ui.ApplyState(s);
-        Check(ui.Win.Title=="RelayHarbor 1.2.2","node links keep title");
+        Check(ui.Win.Title=="RelayHarbor 1.2.3","node links keep title");
         s.supportsSubscriptionTitles=true;ui.ApplyState(s);
         s.hasBundledRoots=true;ui.ApplyState(s);
-        Check(ui.Win.Title=="RelayHarbor 1.2.2","backend features keep title");
+        Check(ui.Win.Title=="RelayHarbor 1.2.3","backend features keep title");
         foreach(var name in new[]{"ResMessage","ResFirefoxInfo","DiagError","HttpResult","WsResult"})
             Check(ui.Get<TextBlock>(name).Visibility==Visibility.Collapsed,"hide idle "+name);
         Check(!ui.Get<Button>("ProbeIP").IsEnabled&&!ui.Get<Button>("ProbeAll").IsEnabled,"offline probes blocked");
@@ -376,6 +376,12 @@ class TestT12 {
         var ip=s.dashboard["ip"];ip.coords=new[]{34.1,-118.2};ip.location="US · Los Angeles";
         ui.ApplyState(s);
         Check(ui.Get<TextBlock>("AtlasNote").Text.Contains("IPinfo"),"unrelated request not a home exit");
+        ip.ipSource="ipwho.is";ui.ApplyState(s);
+        Check(ui.Get<TextBlock>("AtlasNote").Text.Contains("ipwho.is")&&
+            ui.Get<TextBlock>("IPLocation").ToolTip.ToString().Contains("限流"),"actual backup provider");
+        s.dashboard["ip"]=new StProbe{status="ip_rate_limit",http=429,ipSource="ipwho.is"};ui.ApplyState(s);
+        Check(ui.Get<TextBlock>("IPValue").Text=="查询限流"&&Pin(ui,"exit")==null,"quota clears previous exit");
+        ip.ipSource="IPinfo";s.dashboard["ip"]=ip;
         ip.residential=true;ip.homeTarget="其他策略组";ui.ApplyState(s);
         Check(ui.Get<TextBlock>("AtlasNote").Text.Contains("未确认"),"distinct policy exit remains separate");
         Check(Pin(ui,"exit")!=null&&!ui.Get<Canvas>("World").Children.OfType<Border>().Any(b=>(string)b.Tag=="unknown-exit"),"only measured exit visible");

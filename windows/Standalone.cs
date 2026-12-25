@@ -22,9 +22,9 @@ using Forms=System.Windows.Forms;
 
 [assembly: AssemblyTitle("RelayHarbor")]
 [assembly: AssemblyProduct("RelayHarbor")]
-[assembly: AssemblyVersion("1.2.2.0")]
-[assembly: AssemblyFileVersion("1.2.2.0")]
-[assembly: AssemblyInformationalVersion("1.2.2")]
+[assembly: AssemblyVersion("1.2.3.0")]
+[assembly: AssemblyFileVersion("1.2.3.0")]
+[assembly: AssemblyInformationalVersion("1.2.3")]
 
 namespace RelayHarbor.Standalone {
  public sealed class StSource {
@@ -165,7 +165,7 @@ namespace RelayHarbor.Standalone {
     public AtlasFlow[] flows;
  }
  public sealed class StProbe {
-    public string homeTarget, route;
+    public string homeTarget, route, ipSource;
     public double[] coords;
     public bool residential, queued;
     public string status, address, version, location, organization, timezone, at;
@@ -1108,7 +1108,7 @@ namespace RelayHarbor.Standalone {
             :(state.status=="error"?"未连接 · 出错":"未连接");
         Get<TextBlock>("DiagConnection").Text=(expired?"状态待确认":connect)+
             (String.IsNullOrEmpty(lastRead)?"":" · 更新于 "+lastRead);
-        var packageVersion=String.IsNullOrEmpty(state.betaVersion)?"1.2.2":state.betaVersion;
+        var packageVersion=String.IsNullOrEmpty(state.betaVersion)?"1.2.3":state.betaVersion;
         Win.Title="RelayHarbor "+packageVersion;
         Get<TextBlock>("DiagCoreVersion").Text="内核："+(state.coreVersion??"未读取");
         Get<TextBlock>("DiagPort").Text=expired?"本机端口：无法确认":state.connected

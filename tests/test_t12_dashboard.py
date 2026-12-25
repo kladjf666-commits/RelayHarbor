@@ -201,6 +201,71 @@ class Homepage(fixture.T07Fixture):
             with self.assertRaises(KeyError):
                 dash.probe('http://bad.invalid', 1, 42)
 
+    @staticmethod
+    def ip_connection(code, body=b''):
+        conn = MagicMock()
+        res = conn.getresponse.return_value.__enter__.return_value
+        res.status = code
+        res.getheader.return_value = 'identity'
+        res.read.return_value = body
+        return conn
+
+    def test_ip_quota_retries_once_over_verified_home_and_maps_backup_fields(self):
+        first = self.ip_connection(429)
+        second = self.ip_connection(200, json.dumps(dict(
+            success=True, ip='1.1.1.1', country_code='AU', city='Sydney', latitude=-33.87,
+            longitude=151.21, connection=dict(org='Example'), timezone=dict(id='Australia/Sydney')
+        )).encode())
+        identify = MagicMock(return_value='front-A')
+        with patch.object(dash.core_host, '_loopback_listener_pid', return_value=42), \
+                patch.object(dash, '_ViaCore', side_effect=[first, second]) as via:
+            result = dash.probe('ip', 1234, 42, identify, MagicMock())
+        self.assertEqual([c.args for c in via.call_args_list],
+                         [(1234, 42, 'ipinfo.io'), (1234, 42, 'ipwho.is')])
+        self.assertEqual([c.args[1] for c in identify.call_args_list], ['ipinfo.io', 'ipwho.is'])
+        self.assertEqual(second.request.call_args.args, ('GET', '/'))
+        self.assertEqual(result['ipSource'], 'ipwho.is')
+        self.assertEqual(result['homeTarget'], 'front-A')
+        self.assertTrue(result['residential'])
+        self.assertEqual(result['coords'], [-33.9, 151.2])
+        self.assertEqual(result['location'], 'AU · Sydney')
+        self.assertEqual(result['organization'], 'Example')
+        self.assertEqual(result['timezone'], 'Australia/Sydney')
+        first.close.assert_called_once()
+        second.close.assert_called_once()
+
+    def test_ip_fallback_checks_owner_and_residential_target_again(self):
+        for other in (False, 'front-B'):
+            second = self.ip_connection(200)
+            with patch.object(dash.core_host, '_loopback_listener_pid', return_value=42), \
+                    patch.object(dash, '_ViaCore', side_effect=[self.ip_connection(429), second]):
+                result = dash.probe('ip', 1234, 42, MagicMock(side_effect=['front-A', other]), MagicMock())
+            self.assertEqual(result['status'], 'ip_route_changed')
+            second.request.assert_not_called()
+            self.assertNotIn('address', result)
+        with patch.object(dash.core_host, '_loopback_listener_pid', side_effect=[42, 43]), \
+                patch.object(dash, '_ViaCore', return_value=self.ip_connection(429)) as via:
+            with self.assertRaises(ConnectionError):
+                dash.probe('ip', 1234, 42)
+            self.assertEqual(via.call_count, 1)
+
+    def test_ip_fallback_only_for_429_and_never_recursive(self):
+        for code, expected in [(200, 'ip_invalid'), (403, 'ip_http'), (302, 'ip_http'),
+                               (503, 'ip_http'), (429, 'ip_rate_limit')]:
+            with patch.object(dash.core_host, '_loopback_listener_pid', return_value=42), \
+                    patch.object(dash, '_ViaCore', return_value=self.ip_connection(code)) as via:
+                result = dash.probe('ip', 1234, 42)
+                self.assertEqual(result['status'], expected)
+                self.assertEqual(result['http'], code)
+                self.assertEqual(via.call_count, 2 if code == 429 else 1)
+        with patch.object(dash.core_host, '_loopback_listener_pid', return_value=42), \
+                patch.object(dash, '_ViaCore', return_value=self.ip_connection(429)) as via:
+            self.assertEqual(dash.probe('ip', 1234, 42, lambda *_: False, MagicMock())['status'], 'ip_rate_limit')
+            self.assertEqual(via.call_count, 1)
+        for body in (b'{"ip":"1.1.1.1","success":false}', b'{"ip":"10.0.0.1","success":true}'):
+            with self.assertRaises(ValueError):
+                dash.parse_ip(body, backup=True)
+
     def test_parse_response(self):
         for data in (b'{"ip":"127.0.0.1"}', b'{"ip":"::1"}', b'[]', b'{}', b'x'*8193):
             with self.assertRaises(ValueError):

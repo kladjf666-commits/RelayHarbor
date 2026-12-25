@@ -1,4 +1,4 @@
-# Windows 1.2.2 构建与验证
+# Windows 1.2.3 构建与验证
 
 TUN 验证步骤见 [Windows TUN 验收](../docs/tun-validation.md)。
 
@@ -11,17 +11,17 @@ TUN 验证步骤见 [Windows TUN 验收](../docs/tun-validation.md)。
 在仓库根目录使用干净的输出目录运行以下命令。
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File windows/build-standalone.ps1 -Test -TestDirectory build/acceptance/windows/1.2.2/ui
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File windows/build-standalone.ps1 -Test -TestDirectory build/acceptance/windows/1.2.3/ui
 python -I -S -B windows/package_release.py --sign
 ```
 
-正式包和校验文件输出到 `build/releases/windows/1.2.2/`。开发用解压目录为 `build/RelayHarbor-1.2.2/`。测试副本与历史候选版放在 `build/acceptance/windows/1.2.2/`，不能混入正式包。
+正式包和校验文件输出到 `build/releases/windows/1.2.3/`。开发用解压目录为 `build/RelayHarbor-1.2.3/`。测试副本与历史候选版放在 `build/acceptance/windows/1.2.3/`，不能混入正式包。
 
 构建脚本校验 Mihomo、Xray 及证书包。打包脚本核对清单和实际文件、逐项检查哈希并校验 ZIP。保留内部进程互斥标识和配置目录，避免升级时两版同时接管代理。用户操作见 [使用说明](README.md)。
 
 ## 发布自动更新
 
-- 1.1.1 及更早版本首次升级到 1.2.2 需要手动安装，1.2 候选版和 1.2.1 可使用内置更新。以后使用数字标签 `windows-主版本.次版本` 或 `windows-主版本.次版本.补丁号`。测试版使用 GitHub 的 Pre-release 标记和独立的数字版本。客户端按数字大小选择 Windows x64 包，忽略其他平台、草稿和同版本。
+- 1.1.1 及更早版本首次升级到 1.2.3 需要手动安装，1.2 候选版、1.2.1 和 1.2.2 可使用内置更新。以后使用数字标签 `windows-主版本.次版本` 或 `windows-主版本.次版本.补丁号`。测试版使用 GitHub 的 Pre-release 标记和独立的数字版本。客户端按数字大小选择 Windows x64 包，忽略其他平台、草稿和同版本。
 - `--sign` 使用发布用户的 Windows 密钥容器 `RelayHarbor.Windows.Release.v1`。仓库里的 `update-public.xml` 只含公钥。构建普通测试包可以省略 `--sign`。没有签名的发行版只能打开发布页查看，无法通过客户端安装。
 - 私钥不可导出，换机或删除用户配置前需用旧密钥签发包含下一把公钥的过渡版。若密钥遗失，旧客户端不能信任新签名，需手动升级。不要为常规构建重新初始化密钥。
 - 在 GitHub 草稿中同时上传 ZIP、同名的 `.zip.sig` 和 `SHA256SUMS.txt`。核对远端摘要后再发布。每次重新打包都需要重新签名。签名校验覆盖整个 ZIP，更新程序还会核对包内版本、目录和程序版本。

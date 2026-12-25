@@ -155,7 +155,7 @@ class TunBoundary(fixtures.T07Fixture):
         self.assertFalse({'listeners', 'external-controller', 'mixed-port', 'proxy-providers'} & policy.keys())
         self.assertFalse({'rules','proxies','proxy-groups'} & policy.keys())
         self.assertFalse(list(Path(package).rglob("*.ps1")))
-        self.assertEqual(json.loads((package / "package.json").read_text("utf-8-sig"))["version"], "1.2.2")
+        self.assertEqual(json.loads((package / "package.json").read_text("utf-8-sig"))["version"], "1.2.3")
 
 
 class SwitchTakeover(fixtures.T07Fixture):

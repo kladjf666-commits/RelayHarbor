@@ -8,7 +8,7 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 BUILD = HERE.parent / 'build'
-VERSION = '1.2.2'
+VERSION = '1.2.3'
 APP = BUILD / f'RelayHarbor-{VERSION}'
 OUT = BUILD / 'releases' / 'windows' / VERSION / f'RelayHarbor-{VERSION}-Windows-x64.zip'
 

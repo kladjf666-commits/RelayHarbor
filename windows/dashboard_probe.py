@@ -22,6 +22,7 @@ import https_trust
 SITES = {'chatgpt': 'chatgpt.com', 'claude': 'claude.ai',
          'gemini': 'gemini.google.com', 'youtube': 'www.youtube.com'}
 IP_HOST = 'ipinfo.io'
+IP_BACKUP = 'ipwho.is'
 
 
 class _ResidentialTrace:
@@ -207,12 +208,23 @@ def test_link(key, url, port, pid, trace=None):
         conn.close()
 
 
-def parse_ip(body):
+def parse_ip(body, *, backup=False):
     if len(body) > 8192:
         raise ValueError()
     record = json.loads(body.decode('utf-8'))
     if not isinstance(record, dict) or not isinstance(record.get('ip'), str) or '%' in record['ip']:
         raise ValueError()
+    if backup:
+        if record.get('success') is not True:
+            raise ValueError()
+        lat, lon = record.get('latitude'), record.get('longitude')
+        network, timezone = record.get('connection'), record.get('timezone')
+        record = dict(ip=record['ip'], country=record.get('country_code'),
+                      region=record.get('region'), city=record.get('city'),
+                      org=network.get('org') if isinstance(network, dict) else None,
+                      timezone=timezone.get('id') if isinstance(timezone, dict) else None)
+        if all(type(value) in (float, int) for value in (lat, lon)):
+            record['loc'] = f'{lat},{lon}'
     ip = ipaddress.ip_address(record['ip'])
     if not ip.is_global or ip.is_multicast:
         raise ValueError()
@@ -276,6 +288,19 @@ def flow_summary(data, nodes, dialers, endpoint=None, upstream_port=None):
 
 def probe(key, port, pid, identify=None, trace=None):
     domain = IP_HOST if key == 'ip' else SITES[key]
+    result = _probe_once(key, port, pid, identify, trace, domain)
+    if key != 'ip' or result['status'] != 'ip_rate_limit':
+        return result
+    # Never retry a rejected route or a TLS failure. A 429 from IPinfo is
+    # a service quota, not a dead proxy. Verify the second tunnel separately.
+    if trace is not None and not result.get('homeTarget'):
+        return result
+    return _probe_once(key, port, pid, identify, trace, IP_BACKUP,
+                       expected_home=result['homeTarget'])
+
+
+def _probe_once(key, port, pid, identify, trace, domain, *, expected_home=None):
+    backup = expected_home is not None
     if not pid or not port or core_host._loopback_listener_pid(port) != pid:
         raise ConnectionError()
     start = time.monotonic()
@@ -289,17 +314,28 @@ def probe(key, port, pid, identify=None, trace=None):
                 home = identify(conn.sock.getsockname()[1], domain)
             except Exception:
                 pass  # No unverified association with a residential route.
-        conn.request('GET' if key == 'ip' else 'HEAD', '/json' if key == 'ip' else '/',
+        target = home if isinstance(home, str) else ''
+        if backup and target != expected_home:
+            return dict(status='ip_route_changed')
+        conn.request('GET' if key == 'ip' else 'HEAD', '/json' if key == 'ip' and not backup else '/',
                      headers={'User-Agent': 'RelayHarbor/1.0', 'Accept-Encoding': 'identity',
                               'Connection': 'close'})
         with conn.getresponse() as res:
             ms = max(1, round(1000 * (time.monotonic() - start)))
             code = res.status
             if key == 'ip':
-                if code != 200 or res.getheader('Content-Encoding', 'identity') != 'identity':
-                    raise ValueError()
-                return dict(parse_ip(res.read(8193)), status='ok', residential=bool(home),
-                            homeTarget=home if isinstance(home, str) else '',
+                source = IP_BACKUP if backup else 'IPinfo'
+                if code != 200:
+                    return dict(status='ip_rate_limit' if code == 429 else 'ip_http',
+                                http=code, ipSource=source, homeTarget=target)
+                try:
+                    if res.getheader('Content-Encoding', 'identity') != 'identity':
+                        raise ValueError()
+                    data = parse_ip(res.read(8193), backup=backup)
+                except ValueError:
+                    return dict(status='ip_invalid', http=code, ipSource=source)
+                return dict(data, status='ok', residential=bool(home),
+                            homeTarget=target, ipSource=source, http=code,
                             at=time.strftime('%H:%M:%S'))
             # A redirect/HEAD rejection may be a sign-in or challenge page.
             status = ('ok' if 200 <= code < 300 else 'redirect' if 300 <= code < 400
@@ -390,7 +426,7 @@ class Dashboard:
                 trace.finish(result)
             if getattr(self, 'log', None):
                 self.log.emit('dashboard.result', key=key, phase=getattr(trace, 'phase', None),
-                              **{k: result[k] for k in ('status', 'ms', 'http', 'residential', 'route') if k in result})
+                              **{k: result[k] for k in ('status', 'ms', 'http', 'residential', 'route', 'ipSource') if k in result})
             with self.lock:
                 if self.jobs.get(key) == (ticket, deadline):
                     del self.jobs[key]

@@ -1,4 +1,4 @@
-# RelayHarbor 1.2.2 · Windows x64
+# RelayHarbor 1.2.3 · Windows x64
 
 [下载 ZIP](https://github.com/kladjf666-commits/RelayHarbor/releases)。首次使用请完整解压，再双击 `RelayHarbor.exe`。升级时先完全退出旧程序，将新包解压到独立目录。
 
@@ -55,10 +55,25 @@ Firefox 按个人配置绑定。先完全退出 Firefox，再选择含 `prefs.js
 
 - 「前置节点」只测订阅节点。「住宅测速」经前置和住宅代理访问 Cloudflare 204，显示内核返回的延迟。要看各网站新建连接到收到响应头的耗时，请看「平台连通性」。住宅模式下各站依次测试，单站耗时不含排队时间。
 - 在「设置 → 自动化」开启「节点连续失效时自动切换」。需要备用订阅时，再勾选「全部节点失效时切换订阅」。两项默认关闭。当前订阅全部节点复测失败后，才会查找其他订阅中可用的节点。
-- 自动对比出口 IP 默认开启。连接前会直接向 IPinfo 查询公网 IP，连接后及切换节点前后按分流规则查询。可在「设置 → 自动化」关闭。地图上的节点位置是估算值。
+- 自动对比出口 IP 默认开启。连接前只向 IPinfo 直连查询公网 IP。连接后通过本机代理查询，IPinfo 返回 HTTP 429 时改用 ipwho.is 一次，按当前分流规则出站。查询站能看到本次请求的出口 IP。可在「设置 → 自动化」关闭自动查询。地图上的节点位置是估算值。
 - HTTPS 订阅可手动刷新。开启定时刷新后，客户端在运行且断开连接时每 24 小时检查一次。
 
 ## 常见问题
+
+### Codex 远程控制只有在 TUN 下才能连接
+
+Codex 远控依赖通往 ChatGPT 的 WebSocket 长连接。即使浏览器能访问 ChatGPT，Codex 后台也可能绕过 Windows 系统代理。TUN 可以接管这类连接。「住宅全局」只改变已进入 RelayHarbor 的流量如何分流。
+
+`respect_system_proxy` 是 Codex 的实验性选项，让 Codex 尝试遵循 Windows 系统代理设置。它也可能影响 Codex 的其他联网请求，不会替你打开「允许连接」、授权设备或修改 Windows 系统代理。远控已经正常时无需调整。
+
+**切换接管方式或重启 Codex 可能中断远程会话。请在能直接操作本机时测试。**
+
+1. 在 PowerShell 运行 `codex features list | Select-String respect_system_proxy`。如果没有这一项，请确认当前 Codex CLI 版本是否支持该选项。
+2. 若显示 `false`，运行 `codex features enable respect_system_proxy`，再用上一步的命令确认显示 `true`。已开启可跳过。
+3. 保持前置节点和住宅规则不变，在 RelayHarbor 选择「系统代理」并连接。完全退出 Codex 后重新打开。只关闭窗口时，后台进程可能仍在运行。
+4. 打开 Codex「设置 → 连接 → 控制此电脑」，确认「允许连接」的状态，再从已授权设备实际连接。命令行显示 `true` 只说明代理选项已启用，远控能否连通仍需实测。
+
+如果仍无法连接，可继续使用 TUN。要撤销本次启用，运行 `codex features disable respect_system_proxy`，再完全退出并重开 Codex。
 
 **显示已连接，浏览器却没走代理**
 

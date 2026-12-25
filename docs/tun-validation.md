@@ -19,7 +19,7 @@
 
 ```powershell
 powershell.exe -NoProfile -File windows/build-standalone.ps1 -Variant SingleTun
-$env:RH_STANDALONE_PACKAGE = (Resolve-Path build/RelayHarbor-1.2.2-SingleTun).Path
+$env:RH_STANDALONE_PACKAGE = (Resolve-Path build/RelayHarbor-1.2.3-SingleTun).Path
 python -I -S -B -X utf8 -c "import sys,unittest;sys.path.insert(0,'tests');unittest.main(module=None,argv=['test','test_t12','test_network_watch','test_t09.RealCoreT09.test_udp_no_direct_fallback'])"
 & "$env:RH_STANDALONE_PACKAGE\runtime\python.exe" -I -B -S -X utf8 tests/tun_echo.py --interface $InterfaceAlias
 ```

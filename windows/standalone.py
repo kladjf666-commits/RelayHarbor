@@ -46,7 +46,7 @@ import xray_home
 import migration
 import recovery
 
-DEFAULT_VERSION = '1.2.2'
+DEFAULT_VERSION = '1.2.3'
 
 
 def _package_version():
@@ -2884,7 +2884,7 @@ class StandaloneSession:
                 return self.state()
             if takeover == 'tun' and (self.connected or not tun_bridge.available()):
                 self.error = ('请先断开当前连接再启用 TUN。' if self.connected
-                              else '此版本缺少 TUN 组件，请使用完整的 Windows 1.2.2 安装包。')
+                              else '此版本缺少 TUN 组件，请使用完整的 Windows 1.2.3 安装包。')
                 return self.state()
             if takeover not in ('local', 'system', 'tun'):
                 self.error = '接管方式无效。'
