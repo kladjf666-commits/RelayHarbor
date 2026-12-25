@@ -1,6 +1,6 @@
 <p align="center">
   <a name="guide-top"></a>
-  <img src="assets/RelayHarbor.svg" width="80" height="80" alt="">
+  <img src="assets/RelayHarbor-Beacon.png" width="80" height="80" alt="RelayHarbor 灯塔图标">
 </p>
 
 <h1 align="center">RelayHarbor</h1>
