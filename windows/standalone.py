@@ -46,7 +46,7 @@ import xray_home
 import migration
 import recovery
 
-DEFAULT_VERSION = '1.1'
+DEFAULT_VERSION = '1.1.1'
 
 
 def _package_version():
@@ -2265,7 +2265,7 @@ class StandaloneSession:
         except Exception:
             raise system_proxy.SystemProxyFailed('无法确认自有内核及本机端口归属。') from None
 
-    def _request_system_proxy_locked(self, confirm, pending=None, *, switching=False):
+    def _request_system_proxy_locked(self, pending=None, *, switching=False, apply_if_idle=False):
         switching = switching or bool(pending and pending.get('switching'))
 
         def reject(message):
@@ -2305,7 +2305,16 @@ class StandaloneSession:
             self._proxy_error = reason
             self._proxy_message = '无法接管系统代理：' + reason
             return reject(self._proxy_message)
-        if pending is not None:
+        if pending is None:
+            # An explicit UI choice can activate an idle LAN proxy immediately.
+            # Stored addresses alone do not mean the corresponding switch is on.
+            flags = original['flags']
+            confirm = (apply_if_idle is True and flags['present']
+                       and flags['value'] in (system_proxy.PROXY_TYPE_DIRECT,
+                                              system_proxy.PROXY_TYPE_AUTO_DETECT,
+                                              system_proxy.PROXY_TYPE_DIRECT | system_proxy.PROXY_TYPE_AUTO_DETECT)
+                       and not original['fields']['proxy_enable']['value'])
+        else:
             confirm = (pending['port'] == self.host.port
                        and pending['pid'] == self.host.pid
                        and pending['instance_id'] == self.host.instance_id
@@ -2563,7 +2572,7 @@ class StandaloneSession:
                 self._proxy_error = '本机代理端口未连接，未修改系统代理。'
                 self.error = self._proxy_error
                 return self.state()
-            self._request_system_proxy_locked(True, pending)
+            self._request_system_proxy_locked(pending)
             return self.state()
 
     def proxy_cancel(self):
@@ -2740,7 +2749,7 @@ class StandaloneSession:
         self.notice = '已切换为手动代理。'
         return True
 
-    def switch_takeover(self, takeover):
+    def switch_takeover(self, takeover, *, apply_if_idle=False):
         with self._lock:
             self._check_core()
             if self._recovery_blocked():
@@ -2758,8 +2767,8 @@ class StandaloneSession:
             if takeover == current:
                 return self.state()
             if takeover == 'system':
-                # Keep TUN up until the user confirms and settings are rechecked.
-                self._request_system_proxy_locked(False, switching=True)
+                # Leave TUN running while any conflicting settings await confirmation.
+                self._request_system_proxy_locked(switching=True, apply_if_idle=apply_if_idle)
                 return self.state()
             if current == 'tun':
                 self._leave_tun_locked()
@@ -2799,20 +2808,20 @@ class StandaloneSession:
                     # Restore only our previously approved setting, never overwrite a new one.
                     pending = dict(port=self.host.port, pid=self.host.pid,
                                    instance_id=self.host.instance_id, original=original)
-                    self._request_system_proxy_locked(True, pending, switching=True)
+                    self._request_system_proxy_locked(pending, switching=True)
                 self.error = message + (' 已恢复系统代理。' if self._proxy_applied else
                     ' 仍可使用手动代理。' if self.connected else ' 已断开。')
                 self.notice = ''
             return self.state()
 
-    def connect(self, port=None, takeover='local'):
+    def connect(self, port=None, takeover='local', *, apply_if_idle=False):
         with self._lock:
             self._check_core()
             if self._recovery_blocked():
                 return self.state()
             if takeover == 'tun' and (self.connected or not tun_bridge.available()):
                 self.error = ('请先断开当前连接再启用 TUN。' if self.connected
-                              else '此版本缺少 TUN 组件，请使用完整的 Windows 1.1 安装包。')
+                              else '此版本缺少 TUN 组件，请使用完整的 Windows 1.1.1 安装包。')
                 return self.state()
             if takeover not in ('local', 'system', 'tun'):
                 self.error = '接管方式无效。'
@@ -2961,7 +2970,7 @@ class StandaloneSession:
                     self._start_tun_locked(bridge)
                     self.notice = 'TUN 已连接，系统代理设置保持不变。'
                 elif takeover == 'system':
-                    if not self._request_system_proxy_locked(False):
+                    if not self._request_system_proxy_locked(apply_if_idle=apply_if_idle):
                         return self.state()
                 else:
                     self._proxy_takeover = 'local'
@@ -4541,7 +4550,7 @@ class StandaloneSession:
                     return self.set_front(cmd.get('node'))
                 return self.select(cmd.get('group'), cmd.get('node'))
         if action == 'switch_takeover':
-            return self.switch_takeover(cmd.get('takeover'))
+            return self.switch_takeover(cmd.get('takeover'), apply_if_idle=cmd.get('applyIfIdle'))
         if action == 'dashboard_probe':
             with self._lock:
                 self._check_core()
@@ -4587,7 +4596,8 @@ class StandaloneSession:
         if action == 'connect':
             if cmd.get('takeover') == 'tun' and set(cmd) - {'action', 'takeover', 'port'}:
                 return self._error_result('TUN 连接参数无效。')
-            return self.connect(cmd.get('port'), cmd.get('takeover', 'local'))
+            return self.connect(cmd.get('port'), cmd.get('takeover', 'local'),
+                                apply_if_idle=cmd.get('applyIfIdle'))
         if action == 'disconnect':
             return self.disconnect()
         if action == 'proxy_confirm':

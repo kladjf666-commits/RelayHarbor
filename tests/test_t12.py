@@ -156,7 +156,7 @@ class TunBoundary(fixtures.T07Fixture):
         self.assertEqual(policy['proxies'], [dict(name='LocalRelay', type='socks5',
                                                   server='127.0.0.1', port=17890, udp=True)])
         self.assertFalse(list(Path(package).rglob("*.ps1")))
-        self.assertEqual(json.loads((package / "package.json").read_text("utf-8-sig"))["version"], "1.1")
+        self.assertEqual(json.loads((package / "package.json").read_text("utf-8-sig"))["version"], "1.1.1")
 
 
 class SwitchTakeover(fixtures.T07Fixture):

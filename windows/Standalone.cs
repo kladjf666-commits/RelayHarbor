@@ -22,9 +22,9 @@ using Forms=System.Windows.Forms;
 
 [assembly: AssemblyTitle("RelayHarbor")]
 [assembly: AssemblyProduct("RelayHarbor")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
-[assembly: AssemblyInformationalVersion("1.1")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyInformationalVersion("1.1.1")]
 
 namespace RelayHarbor.Standalone {
  public sealed class StSource {
@@ -1109,7 +1109,7 @@ namespace RelayHarbor.Standalone {
             :(state.status=="error"?"未连接 · 出错":"未连接");
         Get<TextBlock>("DiagConnection").Text=(expired?"状态待确认":connect)+
             (String.IsNullOrEmpty(lastRead)?"":" · 更新于 "+lastRead);
-        var packageVersion=String.IsNullOrEmpty(state.betaVersion)?"1.1":state.betaVersion;
+        var packageVersion=String.IsNullOrEmpty(state.betaVersion)?"1.1.1":state.betaVersion;
         Win.Title="RelayHarbor "+packageVersion;
         Get<TextBlock>("DiagCoreVersion").Text="内核："+(state.coreVersion??"未读取");
         Get<TextBlock>("DiagPort").Text=expired?"本机端口：无法确认":state.connected
@@ -2425,6 +2425,12 @@ namespace RelayHarbor.Standalone {
         var cmd=Cmd("import");cmd["source"]=path;
         Execute(cmd);
     }
+    static Dictionary<string,object> TakeoverCommand(string action,string mode){
+        var cmd=Cmd(action);
+        cmd["takeover"]=mode;
+        if(mode=="system")cmd["applyIfIdle"]=true;
+        return cmd;
+    }
     void ConnectCore(){
         string raw=(Get<TextBox>("Port").Text??"").Trim();
         int port=0;
@@ -2434,9 +2440,10 @@ namespace RelayHarbor.Standalone {
                 return;
             }
         }
-        var cmd=Cmd("connect");cmd["port"]=port;
-        cmd["takeover"]=Get<RadioButton>("TakeoverTun").IsChecked==true?"tun":
+        string mode=Get<RadioButton>("TakeoverTun").IsChecked==true?"tun":
             Get<RadioButton>("TakeoverSystem").IsChecked==true?"system":"local";
+        var cmd=TakeoverCommand("connect",mode);
+        cmd["port"]=port;
         Execute(cmd);
     }
     void ApplyNode(){

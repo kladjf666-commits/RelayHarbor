@@ -246,7 +246,7 @@ namespace RelayHarbor.Standalone {
                 if(state==null||!state.connected||busy||expired)return;
                 string current=state.tunActive?"tun":state.systemProxy!=null&&state.systemProxy.applied?"system":"local";
                 if(mode==current)return;
-                var cmd=Cmd("switch_takeover");cmd["takeover"]=mode;Execute(cmd);
+                Execute(TakeoverCommand("switch_takeover",mode));
             };
         }
         Get<Button>("GoResidential").Click+=(s,e)=>ShowPage("residential");
@@ -331,11 +331,11 @@ namespace RelayHarbor.Standalone {
         var sp=state==null?null:state.systemProxy;
         Get<TextBlock>("AccessHint").Text=expired?"正在等待后台回读，请稍候。":
             sp!=null&&sp.applied?"系统代理已接管，断开后恢复原设置。":
-            sp!=null&&sp.confirmRequired?"系统代理尚未更改，可先用「全部测试」检查本机代理。":
+            sp!=null&&sp.confirmRequired?"系统代理尚未更改，请核对现有设置。":
             state!=null&&state.tunActive?"TUN 正在接管，断开时将关闭虚拟网卡。":
             Get<RadioButton>("TakeoverTun").IsChecked==true?"连接需要管理员授权。请先关闭其他 VPN 和系统代理。":
 
-            system?"连接后需要再次确认，才会改动当前用户的系统代理。":
+            system?"连接时启用系统代理，断开时恢复原设置。":
             state!=null&&state.connected?"在应用的 HTTP 或 SOCKS5 代理设置中填入 "+state.address+"，其他应用不受影响。":
             "连接后将代理地址填入应用的 HTTP 或 SOCKS5 设置。其他应用不受影响。";
     }

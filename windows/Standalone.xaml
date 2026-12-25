@@ -344,8 +344,8 @@
       <StackPanel x:Name="ProxyActions" Visibility="Collapsed" Margin="0,0,0,10">
       <TextBlock x:Name="ProxyInfo" Style="{StaticResource Meta}" Margin="0,6,0,0" TextWrapping="Wrap" Text="系统代理：仅本机端口，未修改系统设置。"/>
       <WrapPanel Margin="0,8,0,0">
-       <Button x:Name="ConfirmProxy" Content="确认接管系统代理" Style="{StaticResource Primary}" Padding="10,0" Margin="0,0,8,0" IsEnabled="False"/>
-       <Button x:Name="CancelProxy" Content="取消系统代理" Style="{StaticResource Secondary}" Padding="10,0" Margin="0,0,8,0" IsEnabled="False"/>
+       <Button x:Name="ConfirmProxy" Content="替换现有代理" Style="{StaticResource Primary}" Padding="10,0" Margin="0,0,8,0" IsEnabled="False"/>
+       <Button x:Name="CancelProxy" Content="取消" Style="{StaticResource Secondary}" Padding="10,0" Margin="0,0,8,0" IsEnabled="False"/>
        <Button x:Name="RepairProxy" Content="修复系统代理" Style="{StaticResource Secondary}" Padding="10,0" IsEnabled="False"/>
       </WrapPanel>
       </StackPanel>

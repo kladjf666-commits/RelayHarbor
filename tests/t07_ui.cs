@@ -124,7 +124,7 @@ class TestT07 {
     [STAThread]
     static void Main(string[] args) {
         root=args[0];
-        bin=args.Length>1?args[1]:Path.Combine(root,"RelayHarbor-1.1");
+        bin=args.Length>1?args[1]:Path.Combine(root,"RelayHarbor-1.1.1");
         try {
             var packaged = System.Reflection.Assembly.Load(File.ReadAllBytes(Path.Combine(bin,"RelayHarbor.exe")));
             AppDomain.CurrentDomain.AssemblyResolve += delegate(object sender, ResolveEventArgs e) {
@@ -150,9 +150,14 @@ class TestT07 {
         var external=ExternalState();
         var ui=new StandaloneUi(delegate(Dictionary<string,object> cmd) {
             lastAction=(string)cmd["action"];
-            if(lastAction=="connect") {
+            if(lastAction=="connect"||lastAction=="switch_takeover") {
                 lastTakeover=(string)cmd["takeover"];
-                return confirm;
+                if(lastTakeover=="system"){
+                    Check(cmd.ContainsKey("applyIfIdle") && Object.Equals(cmd["applyIfIdle"],true),"system click applies when idle");
+                    return applied;
+                }
+                Check(!cmd.ContainsKey("applyIfIdle"),"local leaves system settings alone");
+                return idle;
             }
             if(lastAction=="proxy_confirm")return applied;
             if(lastAction=="proxy_cancel")return idle;
@@ -201,6 +206,12 @@ class TestT07 {
         ui.Get<Button>("Connect").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Drain(ui);
         Check(lastAction=="connect" && lastTakeover=="system","connect sends selected takeover mode");
+        Check(ui.Get<Button>("ConfirmProxy").Visibility==Visibility.Collapsed,"no second click when idle");
+        var local=BaseState(); local.connected=true; local.status="connected"; local.port=17890;
+        ui.ApplyState(local);
+        ui.Get<RadioButton>("TakeoverSystem").RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+        Drain(ui);
+        Check(lastAction=="switch_takeover" && ui.State.systemProxy.applied,"one click live system switch");
         ui.ApplyState(idle);
         ui.Get<RadioButton>("TakeoverLocal").IsChecked=true;
         ui.Get<Button>("Connect").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

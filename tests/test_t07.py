@@ -196,6 +196,46 @@ class T07Fixture(unittest.TestCase):
 
 
 class TakeoverRestore(T07Fixture):
+    def test_ui_connect_applies_once_and_restores_even_disabled_values(self):
+        cases = initial_states()
+        cases['saved'] = snapshot({'proxy_enable': False, 'proxy_server': '127.0.0.1:9888',
+                                   'auto_config_url': 'https://disabled.invalid/proxy.pac'})
+        cases['auto_only'] = snapshot({'auto_detect': True}, flags=system_proxy.PROXY_TYPE_AUTO_DETECT)
+        for name, original in cases.items():
+            with self.subTest(name=name):
+                s, _, adapter = self.prepared(original, data=self.data/name)
+                state = s.handle(dict(action='connect', takeover='system', port=0, applyIfIdle=True))
+                proxy = state['systemProxy']
+                if name in ('manual', 'pac'):
+                    self.assertTrue(proxy['confirmRequired'])
+                    self.assertFalse(adapter.writes())
+                    s.proxy_cancel()
+                    self.assertFalse(adapter.writes())
+                else:
+                    self.assertTrue(proxy['applied'], state['error'])
+                    self.assertFalse(proxy['confirmRequired'])
+                    self.assertEqual(len(adapter.writes()), 1)
+                s.disconnect()
+                self.assertTrue(system_proxy.same_exact(original, adapter.state))
+
+    def test_ui_live_switch_and_concurrent_change(self):
+        s, _, adapter = self.prepared()
+        pid = s.connect(0)['pid']
+        switch = dict(action='switch_takeover', takeover='system', applyIfIdle=True)
+        state = s.handle(switch)
+        self.assertTrue(state['systemProxy']['applied'], state['error'])
+        self.assertEqual(state['pid'], pid)
+        s.switch_takeover('local')
+        adapter.reset_calls()
+        save = s.proxy_ctl.save_record
+        def change_after_save(record):
+            save(record)
+            adapter.state = initial_states()['pac']
+        s.proxy_ctl.save_record = change_after_save
+        self.assertFalse(s.handle(switch)['systemProxy']['applied'])
+        self.assertFalse(adapter.writes())
+        self.assertTrue(system_proxy.same_exact(adapter.state, initial_states()['pac']))
+
     def test_connect_protocol_cannot_skip_second_confirmation(self):
         s, _, adapter = self.prepared()
         state = s.handle({'action': 'connect', 'takeover': 'system', 'confirm': True})

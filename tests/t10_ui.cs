@@ -240,7 +240,7 @@ class TestT10 {
     [STAThread]
     static void Main(string[] args) {
         root=args[0];
-        bin=args.Length>1?args[1]:Path.Combine(root,"RelayHarbor-1.1");
+        bin=args.Length>1?args[1]:Path.Combine(root,"RelayHarbor-1.1.1");
         ffDir=Path.Combine(root,"fixture-firefox-profile");
         try {
             Directory.CreateDirectory(ffDir);

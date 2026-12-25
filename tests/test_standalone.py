@@ -1342,7 +1342,7 @@ class RealCore(RealCoreFixture):
 
 
 PACKAGE = Path(os.environ.get(
-    'RH_STANDALONE_PACKAGE', str(ROOT / 'build' / 'RelayHarbor-1.1')))
+    'RH_STANDALONE_PACKAGE', str(ROOT / 'build' / 'RelayHarbor-1.1.1')))
 
 
 @unittest.skipUnless(os.name == 'nt' and (PACKAGE / 'standalone.py').is_file()
@@ -1377,7 +1377,7 @@ class PackagedEntry(RealCoreFixture):
         state = send({'action': 'connect', 'port': 0})
         self.assertTrue(state['connected'], state.get('error'))
         self.assertEqual(state['coreVersion'], 'v1.19.35')
-        expected = '1.1'
+        expected = '1.1.1'
         if (PACKAGE / 'package.json').exists():
             manifest = json.loads((PACKAGE / 'package.json').read_text(encoding='utf-8-sig'))
             self.assertEqual(manifest['version'], expected)

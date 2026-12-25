@@ -1,12 +1,12 @@
-# RelayHarbor 1.1 · Windows x64
+# RelayHarbor 1.1.1 · Windows x64
 
-[下载 ZIP](https://github.com/kladjf666-commits/RelayHarbor/releases/download/windows-1.1/RelayHarbor-1.1-Windows-x64.zip)。首次使用请完整解压，再双击 `RelayHarbor.exe`。升级时先完全退出旧程序，将新包解压到独立目录。
+[下载 ZIP](https://github.com/kladjf666-commits/RelayHarbor/releases/download/windows-1.1.1/RelayHarbor-1.1.1-Windows-x64.zip)。首次使用请完整解压，再双击 `RelayHarbor.exe`。升级时先完全退出旧程序，将新包解压到独立目录。
 
 ## Windows 快速连接
 
 1. 在「订阅」粘贴 HTTPS 订阅地址并点「导入」，或点「本地文件」选择 YAML。多份订阅中，带勾的卡片是当前订阅。
 2. 从首页「线路选择」挑一个具体节点。也可以进入「节点」，按地区搜索、测速或点星标收藏。自动策略组由内核选路。
-3. 想让浏览器跟随代理，选择「系统代理」，打开首页连接开关，按提示点「确认接管系统代理」。
+3. 想让浏览器跟随代理，选择「系统代理」，打开首页连接开关。已有手动代理或 PAC 正在使用时，才需要确认是否替换。
 4. 用浏览器打开目标网站。首页的「出口 IP」和「平台连通性」可以辅助判断线路状态。
 
 ### 选哪种接管方式
@@ -14,7 +14,7 @@
 | 方式 | 适用场景 |
 | --- | --- |
 | 手动代理 | 只代理指定软件。点「复制地址」，把本机地址填入该软件的 HTTP 或 SOCKS5 设置。 |
-| 系统代理 | 让遵循 Windows 系统代理的应用走当前线路。确认后生效，断开时恢复原设置。 |
+| 系统代理 | 让遵循 Windows 系统代理的应用走当前线路。连接时生效，断开时恢复原设置。 |
 | TUN | 适合不跟随系统代理的应用。先关闭其他 VPN 和系统代理，选择「TUN」并连接，确认管理员授权。使用应用分流或 Firefox 独立绑定时，请改用系统代理。 |
 
 TUN 可与住宅 IP 一起使用。它保留系统 DNS 设置，部分 DNS 查询可能走原网络。切换网络后若连接自动停止，请重新连接。
