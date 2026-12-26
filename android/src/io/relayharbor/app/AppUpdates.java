@@ -8,8 +8,7 @@ import org.json.*;
 /** VPN transitions and check completion are serialized by HarborVpn.work. No network I/O on that thread. */
 final class AppUpdates {
     static final String AUTO="updateChecks";
-    private static final String REPO="kladjf666-commits/RelayHarbor";
-    static final String PAGE="https://github.com/"+REPO+"/releases/tag/android-";
+    static final String REPO="kladjf666-commits/RelayHarbor";
     static volatile String endpoint="https://api.github.com/repos/"+REPO+"/releases?per_page=100";
     static final long DAY=TimeUnit.DAYS.toMillis(1),RETRY=TimeUnit.HOURS.toMillis(1);
     private static final Pattern VERSION=Pattern.compile("[0-9]{1,8}(\\.[0-9]{1,8}){1,3}");
@@ -109,12 +108,12 @@ final class AppUpdates {
 
     static final Check direct=new Check("direct"),proxy=new Check("proxy");
     private static ScheduledFuture<?> timer;
-    private static ProbeClient.Gate channel;
+    static volatile ProbeClient.Gate channel;
     static boolean checking(){return direct.job!=null||proxy.job!=null;}
-    private static void notifyUi(Context ctx){
+    static void notifyUi(Context ctx){
         ctx.sendBroadcast(new Intent(HarborVpn.STATE).setPackage(ctx.getPackageName()));
     }
-    static void before(Context ctx){direct.start(ctx.getApplicationContext(),null,false);}
+    static void before(Context ctx){UpdateDownload.networkChanged();direct.start(ctx.getApplicationContext(),null,false);}
     static void online(Context ctx,ProbeClient.Gate gate){
         channel=gate;
         schedule(ctx.getApplicationContext());
@@ -127,6 +126,7 @@ final class AppUpdates {
         else timer=HarborVpn.work.schedule(()->schedule(ctx),wait,TimeUnit.MILLISECONDS);
     }
     static void pause(){
+        UpdateDownload.networkChanged();
         channel=null;proxy.cancel();
         if(timer!=null){timer.cancel(false);timer=null;}
     }

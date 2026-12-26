@@ -32,7 +32,7 @@
 | 设备 | 下载正式版 | 安装 |
 | --- | --- | --- |
 | Windows x64 | [1.2.4 · ZIP](https://github.com/kladjf666-commits/RelayHarbor/releases/download/windows-1.2.4/RelayHarbor-1.2.4-Windows-x64.zip) | 完整解压到独立文件夹，双击 `RelayHarbor.exe`。请保留同目录下的组件。 |
-| Android 10 及以上 | [1.1.0 · ARM64 手机](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.1.0/RelayHarbor-1.1.0-arm64-v8a.apk) · [x86_64 模拟器](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.1.0/RelayHarbor-1.1.0-x86_64.apk) | 安装对应的 APK。升级时直接覆盖安装，卸载会清除加密设置。 |
+| Android 10 及以上 | [1.1.1 · ARM64 手机](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.1.1/RelayHarbor-1.1.1-arm64-v8a.apk) · [x86_64 模拟器](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.1.1/RelayHarbor-1.1.1-x86_64.apk) | 安装对应的 APK。升级时直接覆盖安装，卸载会清除加密设置。 |
 | macOS 13 及以上 · Apple Silicon | [Mac 1.0.5 · ZIP](https://github.com/kladjf666-commits/RelayHarbor/releases/download/mac-1.0.5/RelayHarbor-1.0.5-macOS-arm64.zip) | 需安装 Apple 命令行工具。核对[校验值](macos/docs/validation-1.0.5.md)后解压，在原位置替换应用。此版采用本地签名，未经 Apple 公证，详见 [Mac 安装说明](macos/README.md)。 |
 
 [所有发行包和校验值](https://github.com/kladjf666-commits/RelayHarbor/releases) · [从旧版本升级](#升级与退出) · [自动联网说明](#自动化与隐私)
@@ -230,7 +230,7 @@ Windows 出现恢复提示时，点「恢复联网」。Mac 请切回原网络�
 ## 升级与退出
 
 - **Windows 1.2 候选版、1.2.1、1.2.2 和 1.2.3** 可以直接升级到 1.2.4。打开「设置 → 软件更新 → 检查更新」。发现新版后点「下载更新」，签名校验通过后点「重启更新」。更新会断开代理，新版启动后请手动连接。1.1.1 及更早版本需先手动下载安装一次。
-- **Android 1.0.1** 在「工具 → 版本更新」检查。收到提示后到发布页下载相同架构的 APK，直接覆盖安装。
+- **Android 1.1.1 起** 在首页或「工具 → 版本更新」点「下载并安装」，校验后按系统提示确认。旧版用户请先手动覆盖安装 1.1.1，保留原应用和数据。
 - **Mac 1.0.5** 在「设置 → 软件更新」检查。下载新版后，从菜单栏完全退出旧版，再替换应用，保留配置和钥匙串。
 
 桌面版关闭窗口后仍可能保持连接。只想停止代理，关闭首页连接开关即可。要退出程序，Windows 选「设置 → 完全退出」，Mac 从菜单栏退出。

@@ -30,7 +30,7 @@ python android/build.py --abi arm64-v8a
 构建会同时执行 ImportTest 和 WatchTest，分别验证导入与命名、自动切换时序和本地 HTTP/WS 探测。网络测试不依赖公网。
 
 
-使用 `python android/build.py --abi all --test-apks` 可额外构建独立的 probe.apk 和 check.apk，仅用于专用模拟器。测试操作、实测结果和未覆盖范围见 [1.1.0 验收记录](docs/validation-1.1.0.md) · [1.0.1 验收记录](docs/validation-1.0.1.md) · [1.0 验收记录](docs/validation-1.0.md) · [0.4.0 验收记录](docs/validation-0.4.0.md)和[早期环境准备](docs/validation-0.3.0.md)。
+使用 `python android/build.py --abi all --test-apks` 可额外构建独立的 probe.apk 和 check.apk，仅用于专用模拟器。测试操作、实测结果和未覆盖范围见 [1.1.1 验收记录](docs/validation-1.1.1.md) · [1.1.0 验收记录](docs/validation-1.1.0.md) · [1.0.1 验收记录](docs/validation-1.0.1.md) · [1.0 验收记录](docs/validation-1.0.md) · [0.4.0 验收记录](docs/validation-0.4.0.md)和[早期环境准备](docs/validation-0.3.0.md)。
 
 ## 更新检测回归
 
@@ -44,6 +44,15 @@ adb shell am instrument -w -e phase updates-ok io.relayharbor.check/io.relayharb
 ```
 
 分别模拟直连失败、代理失败、两路失败和两路成功。回显端口 39193 在测试订阅中默认直连，日志应同时出现 Update DIRECT 和 Update FRONT。检查版本排序、草稿和预发布过滤、分块响应、重连限频、手动检查和关闭开关。updates-ok 将上次成功时间前移到离满 24 小时还剩 1 秒，确认 VPN 持续连接时只重查代理路径。
+
+## 1.1.1 应用内安装回归
+
+先执行 `python android/build.py --abi all --test-apks`。以下插桩仅限可丢弃的 x86_64 模拟器，使用与应用同签名的 check.apk。
+
+- 对已安装的 1.1.1 执行 `adb shell am instrument -w -e phase installer io.relayharbor.check/io.relayharbor.app.DeviceTest`，检查附件、重定向、版本与同版本拒绝。改用 `installer-live` 会从本仓库下载真实 1.1.0 附件，要求 SHA-256 校验通过且旧版被拒绝。此项需要外网，约 35 MB。
+- 测试覆盖安装时，在尚未装 1.1.1 的模拟器上运行。先在主机执行 `python android/test/installer_fixture.py`。它只修改临时源码副本，生成 build/acceptance/android/1.1.1/installer-test/emulator-source-only.apk，模拟含新更新逻辑的旧版，禁止分发。测试目录中的 1.1.1 目标包与发布目录一致。
+- 将环境变量 RH_TEST_UPDATE 指向测试目录中的 RelayHarbor-1.1.1-x86_64.apk，启动 `python android/test/mock.py`。安装 emulator-source-only.apk 和 check.apk，运行 `installer-seed` 阶段后手动打开应用。首页和工具页应能下载。在测试目录新建空文件 RelayHarbor-1.1.1-x86_64.bad 可模拟错误摘要，移除标记后重试。
+- 检查取消、进度、首次允许安装、返回继续、系统取消后复用已验证包、覆盖安装后版本和订阅。直连或 VPN 下的三次请求在测试端应分别全部显示 DIRECT 或 FRONT。
 
 ## 多住宅回归
 

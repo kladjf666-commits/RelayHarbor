@@ -54,6 +54,38 @@ public final class DeviceTest extends Instrumentation {
         ui=(MainActivity)startActivitySync(new Intent(ctx,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         waitWork();
         expect(ui.p!=null,"activity load");
+        if(phase.equals("installer")||phase.equals("installer-live")){
+            String version="1.1.1";
+            expect(UpdateDownload.trusted(java.net.URI.create("https://release-assets.githubusercontent.com/file?a=b")),"CDN");
+            for(String link:Arrays.asList("http://github.com/file","https://github.com.evil.invalid/file",
+                "https://test@github.com/file","https://github.com:8443/file","https://127.0.0.1/"))
+                expect(!UpdateDownload.trusted(java.net.URI.create(link)),"unsafe redirect");
+            String name="RelayHarbor-"+version+"-x86_64.apk";
+            String json=new org.json.JSONObject().put("tag_name","android-"+version).put("draft",false)
+                .put("prerelease",false).put("assets",new org.json.JSONArray().put(new org.json.JSONObject()
+                .put("name",name).put("size",128).put("state","uploaded").put("digest","sha256:"+String.format("%064d",0)))).toString();
+            expect(UpdateDownload.asset(json,version,name).getInt("size")==128,"matched");
+            for(String bad:Arrays.asList(json.replace("false","true"),json.replace("128","300000000"),
+                json.replace("x86_64","arm64-v8a"),json.replace("sha256:",""),json.replace(version,"1.2.0"))){
+                try{UpdateDownload.asset(bad,version,name);throw new AssertionError("accepted invalid release");}
+                catch(org.json.JSONException expected){}
+            }
+            expect(!UpdateDownload.compatible(ctx,new File(ctx.getApplicationInfo().sourceDir),
+                AppUpdates.version(ctx),UpdateDownload.abi()),"same version");
+            step("metadata, redirect allowlist, reject reinstall");
+            if(phase.equals("installer-live")){
+                UpdateDownload old=new UpdateDownload(ctx,"1.1.0",null);
+                old.run();
+                step(old.status);
+                expect(old.status.contains("版本或架构不匹配"),"live release download and rollback guard");
+            }
+            return;
+        }
+        if(phase.equals("installer-seed")){
+            AppUpdates.prefs(ctx).edit().clear().putString("release","1.1.1").commit();
+            expect("1.1.1".equals(AppUpdates.available(ctx)),"use the older emulator fixture build");
+            return;
+        }
         if(phase.equals("homes-offline")){
             expect("39192".equals(p.home.port)&&p.otherHomes.isEmpty(),"initial home");
             try{

@@ -23,7 +23,7 @@ public final class MainActivity extends Activity {
     // On phones, cards and sheets share a 32 dp text inset from the screen edge.
     static final int PAGE_EDGE=16, CARD_INSET=16, SHEET_EDGE=12, FIELD_INSET=12;
     static final int SHEET_INSET=PAGE_EDGE+CARD_INSET-SHEET_EDGE-FIELD_INSET;
-    static final int VPN=71,FILE=72,EXPORT=74,ACCENT=0xff205bd6,SELECT=0xff163f88;
+    static final int VPN=71,FILE=72,EXPORT=74,INSTALL_SOURCE=75,ACCENT=0xff205bd6,SELECT=0xff163f88;
     boolean dark,mapOpen,reveal,reloadPending;
     RouteMonitor.Location revealedAddress;
     String autoKey="";
@@ -34,8 +34,8 @@ public final class MainActivity extends Activity {
     boolean resetScroll;
     boolean busy,registered,resumed;
     String fileTarget="",refreshing="",failedRefresh="";
-    Runnable trafficTick;
-    String error="";
+    Runnable trafficTick,refreshProgress;
+    String error="",pendingUpdate="",permissionUpdate="";
     Runnable refreshNodes;
     int visibleNodeCount;
     LinearLayout root,content;
@@ -43,6 +43,10 @@ public final class MainActivity extends Activity {
     Dialog sheet;
     final BroadcastReceiver receiver=new BroadcastReceiver(){
         @Override public void onReceive(Context c,Intent i){
+            if(UpdateDownload.PROGRESS.equals(i.getAction())){
+                if(resumed&&refreshProgress!=null)refreshProgress.run();
+                return;
+            }
             if(HarborVpn.CHANGED.equals(i.getAction())){
                 if(sheet!=null)sheet.dismiss();
                 if(busy)reloadPending=true;
@@ -51,11 +55,17 @@ public final class MainActivity extends Activity {
             }
             render();
             if(refreshNodes!=null)refreshNodes.run();
+            finishDownload();
         }
     };
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
         if(state!=null){page=state.getInt("tab");fileTarget=state.getString("fileTarget","");}
+        if(state!=null){
+            pendingUpdate=state.getString("pendingUpdate","");
+            permissionUpdate=state.getString("permissionUpdate","");
+        }
+        UpdateDownload.cleanup(getApplicationContext());
         dark=(getResources().getConfiguration().uiMode&0x30)==0x20;
         if(dark){
             BG=0xff0d1524;WHITE=0xff172339;LINE=0xff304362;PALE=0xff203657;
@@ -72,12 +82,13 @@ public final class MainActivity extends Activity {
         }
         setContentView(root);
         IntentFilter events=new IntentFilter(HarborVpn.STATE);events.addAction(HarborVpn.CHANGED);
+        events.addAction(UpdateDownload.PROGRESS);
         if(Build.VERSION.SDK_INT>=33)registerReceiver(receiver,events,Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(receiver,events);
         registered=true;
         task(()->Vault.load(this),v->p=v);
     }
-    @Override protected void onResume(){super.onResume();resumed=true;if(p!=null)render();}
+    @Override protected void onResume(){super.onResume();resumed=true;if(p!=null)render();finishDownload();}
     @Override protected void onPause(){
         resumed=false;reveal=false;root.removeCallbacks(autoTick);if(mapOpen)render();
         if(trafficTick!=null)root.removeCallbacks(trafficTick);
@@ -92,6 +103,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onSaveInstanceState(Bundle b){
         super.onSaveInstanceState(b);b.putInt("tab",page);b.putString("fileTarget",fileTarget);
+        b.putString("pendingUpdate",pendingUpdate);b.putString("permissionUpdate",permissionUpdate);
     }
     private Object backHandler;
     private void updateBack(){
@@ -158,9 +170,12 @@ public final class MainActivity extends Activity {
         if(!summary.isEmpty())add(box,label(summary),8);
     }
     LinearLayout entry(String title,String subtitle,String tag,Runnable click){
+        return entryWithDetail(title,subtitle.isEmpty()?null:text(subtitle,13,MUTED,false),tag,click);
+    }
+    LinearLayout entryWithDetail(String title,TextView subtitle,String tag,Runnable click){
         LinearLayout v=row(),lines=col();
         add(lines,text(title,16,INK,true),0);
-        if(!subtitle.isEmpty())add(lines,text(subtitle,13,MUTED,false),4);
+        if(subtitle!=null)add(lines,subtitle,4);
         grow(v,lines,0);
         TextView t=text(tag,13,BLUE,true);t.setMaxWidth(dp(112));t.setGravity(Gravity.END);
         t.setPaddingRelative(dp(8),0,0,0);v.addView(t);
@@ -231,6 +246,7 @@ public final class MainActivity extends Activity {
         updateBack();
         if(trafficTick!=null){root.removeCallbacks(trafficTick);trafficTick=null;}
         int y=resetScroll||scroll==null?0:scroll.getScrollY();resetScroll=false;
+        refreshProgress=null;
         root.removeAllViews();
         LinearLayout top=row();pad(top,PAGE_EDGE,12);
         ImageView icon=new ImageView(this);icon.setImageResource(R.drawable.icon);top.addView(icon,dp(32),dp(32));
@@ -300,9 +316,10 @@ public final class MainActivity extends Activity {
         String update=AppUpdates.available(this);
         if(!update.isEmpty()&&!update.equals(AppUpdates.prefs(this).getString("dismiss",""))){
             LinearLayout banner=row();banner.setBackground(bg(PALE,16));pad(banner,CARD_INSET,4);
-            TextView link=text("发现新版本 "+update+"   ›",15,BLUE,true);
+            TextView link=text("新版 "+update+" · "+updateAction(update)+"  ›",15,BLUE,true);
+            refreshProgress=()->link.setText("新版 "+update+" · "+updateAction(update)+"  ›");
             link.setMinHeight(dp(48));link.setGravity(Gravity.CENTER_VERTICAL);
-            action(link,bg(PALE,12),v->openRelease(update));grow(banner,link,0);
+            action(link,bg(PALE,12),v->updateTap(update));grow(banner,link,0);
             TextView hide=button("×",false,()->{
                 AppUpdates.prefs(this).edit().putString("dismiss",update).apply();render();
             });
@@ -395,7 +412,11 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
-        if(request==EXPORT&&result==RESULT_OK&&data!=null&&data.getData()!=null){
+        if(request==INSTALL_SOURCE){
+            String version=permissionUpdate;permissionUpdate="";
+            if(!version.isEmpty()&&getPackageManager().canRequestPackageInstalls())installUpdate(version);
+            else Toast.makeText(this,"未允许安装，可稍后点「安装更新」继续",Toast.LENGTH_LONG).show();
+        }else if(request==EXPORT&&result==RESULT_OK&&data!=null&&data.getData()!=null){
             Uri dest=data.getData();
             if("content".equals(dest.getScheme()))task(()->{
                 try(java.io.OutputStream out=getContentResolver().openOutputStream(dest,"wt")){
@@ -1106,10 +1127,51 @@ public final class MainActivity extends Activity {
         });
         r.addView(sw);add(box,r,0);
     }
-    void openRelease(String version){
-        if(!version.equals(AppUpdates.available(this)))return;
-        try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(AppUpdates.PAGE+version)));}
-        catch(ActivityNotFoundException e){Toast.makeText(this,"没有可打开 GitHub 的浏览器",Toast.LENGTH_LONG).show();}
+    UpdateDownload transfer(String version){
+        UpdateDownload current=UpdateDownload.current;
+        return current!=null&&version.equals(current.version)?current:null;
+    }
+    String updateAction(String version){
+        UpdateDownload task=transfer(version);
+        if(task!=null&&task.running)return task.status+" · 取消";
+        if(UpdateDownload.ready(this,version)!=null)return "安装更新";
+        return task==null?"下载并安装":"重新下载";
+    }
+    void updateTap(String version){
+        if(version.isEmpty()||!version.equals(AppUpdates.available(this)))return;
+        UpdateDownload task=transfer(version);
+        if(task!=null&&task.running){
+            pendingUpdate="";task.cancel("已取消下载");render();
+        }else if(UpdateDownload.ready(this,version)!=null)installUpdate(version);
+        else if(UpdateDownload.start(this,version)){
+            pendingUpdate=version;render();
+        }else Toast.makeText(this,"请等待线路稳定或当前下载结束",Toast.LENGTH_SHORT).show();
+    }
+    void finishDownload(){
+        if(!resumed||pendingUpdate.isEmpty())return;
+        UpdateDownload task=transfer(pendingUpdate);
+        if(task!=null&&task.running)return;
+        String version=pendingUpdate;pendingUpdate="";
+        if(UpdateDownload.ready(this,version)!=null)installUpdate(version);
+        else if(task!=null)Toast.makeText(this,task.status,Toast.LENGTH_LONG).show();
+    }
+    void installUpdate(String version){
+        java.io.File apk=UpdateDownload.ready(this,version);
+        if(apk==null){Toast.makeText(this,"安装包已失效，请重新下载",Toast.LENGTH_LONG).show();return;}
+        try{
+            if(!getPackageManager().canRequestPackageInstalls()){
+                permissionUpdate=version;
+                Toast.makeText(this,"请允许 RelayHarbor 安装更新，返回后继续",Toast.LENGTH_LONG).show();
+                startActivityForResult(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:"+getPackageName())),INSTALL_SOURCE);
+                return;
+            }
+            startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(UpdateProvider.uri(apk),UpdateProvider.TYPE)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        }catch(ActivityNotFoundException|SecurityException e){
+            permissionUpdate="";
+            Toast.makeText(this,"无法启动安装，请检查系统安装权限",Toast.LENGTH_LONG).show();
+        }
     }
     void updateCard(){
         SharedPreferences prefs=AppUpdates.prefs(this);
@@ -1128,7 +1190,15 @@ public final class MainActivity extends Activity {
         TextView check=button("立即检查",false,()->AppUpdates.manual(this));
         if(checking||blocked){check.setEnabled(false);check.setAlpha(.55f);}
         head.addView(check);add(box,head,0);
-        if(!update.isEmpty())add(box,entry("Android "+update,"在 GitHub 查看更新并下载","查看  ›",()->openRelease(update)),8);
+        if(!update.isEmpty()){
+            UpdateDownload task=transfer(update);
+            boolean running=task!=null&&task.running;
+            String detail=running?task.status:UpdateDownload.ready(this,update)!=null?"安装包已校验":
+                task!=null?task.status:"自动匹配设备，下载后由系统确认安装";
+            TextView infoLine=text(detail,13,MUTED,false);
+            if(running)refreshProgress=()->infoLine.setText(task.status);
+            add(box,entryWithDetail("Android "+update,infoLine,running?"取消":updateAction(update)+"  ›",()->updateTap(update)),8);
+        }
         toggle(box,"自动检查更新",AppUpdates.AUTO,true);
         add(box,label("每天在连接前通过原网络、连接后通过当前节点各检查一次。只提示正式版，不自动下载。"),0);
     }

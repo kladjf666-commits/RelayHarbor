@@ -81,6 +81,19 @@ public final class WatchTest {
         assert r.reachable()&&!r.healthy()&&r.stage.equals("HEAD")&&r.code==403;
         assert !r.summary().contains("fixture")&&r.host.equals("example.com");
         assert reply(url,3000,true,"204 OK").latency()>0;
+        String csp="302 Found\r\nContent-Security-Policy: ";
+        assert reply(url,3000,true,csp+String.join("",Collections.nCopies(5000,"a"))).code==302;
+        assert reply(url,3000,true,csp+String.join("",Collections.nCopies(17000,"a"))).code==0;
+        ByteArrayOutputStream sink=new ByteArrayOutputStream();
+        Map<String,String> chunks=Collections.singletonMap("transfer-encoding","chunked");
+        ProbeClient.transfer(new ByteArrayInputStream("2\r\nab\r\n1\r\nc\r\n0\r\n\r\n".getBytes("ASCII")),chunks,3,sink);
+        assert "abc".equals(sink.toString("ASCII"));
+        for(String bad:Arrays.asList("2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n","3\r\nab")){
+            try{
+                ProbeClient.transfer(new ByteArrayInputStream(bad.getBytes("ASCII")),chunks,3,sink);
+                throw new AssertionError("overlong or incomplete stream");
+            }catch(IOException expected){}
+        }
         assert reply(url,400,true,null).latency()==-2;
         assert reply("ws://example.com/",3000,true,"").code==101;
         assert new ProbeClient.Job().send(null,"","https://a:b@example.com/",false,500).stage.equals("地址");

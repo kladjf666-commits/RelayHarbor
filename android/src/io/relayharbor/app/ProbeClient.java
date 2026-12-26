@@ -51,8 +51,11 @@ final class ProbeClient {
         }
     }
     static String line(InputStream in)throws IOException{
+        return line(in,4096);
+    }
+    private static String line(InputStream in,int limit)throws IOException{
         StringBuilder s=new StringBuilder();
-        while(s.length()<4096){
+        while(s.length()<limit){
             int b=in.read();
             if(b<0)throw new EOFException();
             if(b=='\n')return s.toString();
@@ -63,22 +66,34 @@ final class ProbeClient {
     private static int headers(InputStream in,Map<String,String> attrs)throws IOException{
         String[] first=line(in).split(" ",3);
         if(!first[0].startsWith("HTTP/")||first.length<2||!first[1].matches("[1-5][0-9]{2}"))throw new IOException();
+        // GitHub release redirects include a Content-Security-Policy above 4 KiB.
+        int remaining=64*1024;
         for(int n=0;n<100;n++){
-            String h=line(in);if(h.isEmpty())return Integer.parseInt(first[1]);
+            String h=line(in,Math.min(16384,remaining));
+            remaining-=h.length()+2;
+            if(h.isEmpty())return Integer.parseInt(first[1]);
             int colon=h.indexOf(':');
             if(colon>0)attrs.put(h.substring(0,colon).toLowerCase(Locale.ROOT),h.substring(colon+1).trim());
         }
         throw new IOException();
     }
     private static String body(InputStream in,Map<String,String> headers,int maxBytes)throws IOException{
+        ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+        transfer(in,headers,maxBytes,bytes);
+        return bytes.toString("UTF-8");
+    }
+    interface Response {
+        void read(int status,Map<String,String> headers,InputStream in)throws IOException;
+    }
+    static void transfer(InputStream in,Map<String,String> headers,int maxBytes,OutputStream out)throws IOException{
         boolean chunked="chunked".equalsIgnoreCase(headers.get("transfer-encoding"));
         boolean untilEof=!chunked&&!headers.containsKey("content-length");
-        ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+        int total=0;
         byte[] block=new byte[8192];
         do{
             int count=chunked?Integer.parseInt(line(in).split(";",2)[0],16):
                 untilEof?maxBytes:Integer.parseInt(headers.get("content-length"));
-            if(count<0||count>maxBytes-bytes.size())throw new IOException();
+            if(count<0||count>maxBytes-total)throw new IOException();
             if(count==0)break;
             while(count>0){
                 int n=in.read(block,0,Math.min(count,block.length));
@@ -86,12 +101,11 @@ final class ProbeClient {
                     if(!untilEof)throw new EOFException();
                     break;
                 }
-                bytes.write(block,0,n);count-=n;
+                out.write(block,0,n);count-=n;total+=n;
             }
             if(chunked&&!line(in).isEmpty())throw new IOException();
             if(untilEof&&count==0&&in.read()!=-1)throw new IOException();
         }while(chunked);
-        return bytes.toString("UTF-8");
     }
     static void close(Socket socket){try{socket.close();}catch(IOException ignored){}}
     static final class Job {
@@ -103,6 +117,10 @@ final class ProbeClient {
             return send(gate,route,url,get,limit,16384);
         }
         Result send(Gate gate,String route,String url,boolean get,int limit,int maxBytes){
+            return send(gate,route,url,get,limit,maxBytes,null);
+        }
+        Result send(Gate gate,String route,String url,boolean get,int limit,int maxBytes,Response response){
+            int idle=Math.min(limit,20000);
             long start=System.nanoTime();
             String stage="地址",host="";
             Socket raw=new Socket(Proxy.NO_PROXY);
@@ -113,7 +131,7 @@ final class ProbeClient {
                 String scheme=u.getScheme().toLowerCase(Locale.ROOT);
                 boolean tls=scheme.equals("https")||scheme.equals("wss"),ws=scheme.startsWith("ws");
                 if(!Arrays.asList("https","http","wss","ws").contains(scheme)||u.getHost()==null||u.getUserInfo()!=null||
-                    u.getFragment()!=null||u.getPort()>65535||u.getPort()==0||url.length()>2048)throw new IOException();
+                    u.getFragment()!=null||u.getPort()>65535||u.getPort()==0||url.length()>(response==null?2048:4096))throw new IOException();
                 host=u.getHost();
                 int port=u.getPort()>0?u.getPort():tls?443:80;
                 String dest=host+":"+port;
@@ -121,8 +139,8 @@ final class ProbeClient {
                 if(u.getRawQuery()!=null)path+="?"+u.getRawQuery();
                 if(cancelled||gate==null&&!route.isEmpty())throw new IOException();
                 stage="CONNECT";
-                raw.setSoTimeout(limit);
-                if(gate==null)raw.connect(new InetSocketAddress(host,port),limit);
+                raw.setSoTimeout(idle);
+                if(gate==null)raw.connect(new InetSocketAddress(host,port),idle);
                 else{
                     raw.connect(new InetSocketAddress("127.0.0.1",gate.port),Math.min(1200,limit));
                     String req="CONNECT "+dest+" HTTP/1.1\r\nHost: "+dest+"\r\n"+gate.auth(route)+"\r\n";
@@ -135,7 +153,7 @@ final class ProbeClient {
                     stage="TLS";
                     SSLSocket ssl=(SSLSocket)((SSLSocketFactory)SSLSocketFactory.getDefault()).createSocket(raw,host,port,true);
                     SSLParameters params=ssl.getSSLParameters();params.setEndpointIdentificationAlgorithm("HTTPS");
-                    ssl.setSSLParameters(params);ssl.setSoTimeout(limit);ssl.startHandshake();s=ssl;
+                    ssl.setSSLParameters(params);ssl.setSoTimeout(idle);ssl.startHandshake();s=ssl;
                 }
                 stage=ws?"WebSocket":get?"GET":"HEAD";
                 String key="";
@@ -156,7 +174,8 @@ final class ProbeClient {
                     if(!Arrays.asList(attrs.getOrDefault("connection","").toLowerCase(Locale.ROOT).split("\\s*,\\s*")).contains("upgrade")||
                         !expected.equals(attrs.get("sec-websocket-accept"))||!"websocket".equalsIgnoreCase(attrs.get("upgrade")))throw new IOException();
                 }
-                return new Result(stage,host,status,start,false,get&&status==200?body(in,attrs,maxBytes):"");
+                if(response!=null)response.read(status,attrs,in);
+                return new Result(stage,host,status,start,false,response==null&&get&&status==200?body(in,attrs,maxBytes):"");
             }catch(Exception e){
                 return new Result(stage,host,0,start,e instanceof SocketTimeoutException||deadline.isDone()||
                     System.nanoTime()-start>=limit*1000000L,"");

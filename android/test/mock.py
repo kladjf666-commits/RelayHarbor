@@ -1,5 +1,8 @@
 """Emulator-only HTTP fixtures. No network forwarding, no external addresses."""
+import hashlib
 import json
+import os
+from pathlib import Path
 import socketserver
 import threading
 import time
@@ -38,6 +41,27 @@ class Chain(socketserver.StreamRequestHandler):
                 time.sleep(.065)
                 print("Latency check",verdict.decode(),flush=True)
                 self.wfile.write(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            elif line.startswith(b"GET /apk-") and "RH_TEST_UPDATE" in os.environ:
+                apk = Path(os.environ["RH_TEST_UPDATE"])
+                print("APK", verdict.decode(), line.split()[1].decode(), flush=True)
+                if line.startswith(b"GET /apk-redirect "):
+                    self.wfile.write(b"HTTP/1.1 302 Found\r\nContent-Security-Policy: "+b"x"*5000+
+                                     b"\r\nLocation: https://release-assets.githubusercontent.com/fixture\r\nContent-Length: 0\r\n\r\n")
+                    return
+                if line.startswith(b"GET /apk-meta "):
+                    digest = hashlib.sha256(apk.read_bytes()).hexdigest()
+                    if apk.with_suffix(".bad").exists():
+                        digest = "0"*64
+                    asset = dict(name=apk.name, size=apk.stat().st_size, state="uploaded", digest="sha256:"+digest)
+                    release = dict(tag_name="android-1.1.1", draft=False, prerelease=False, assets=[asset])
+                    body = json.dumps(release).encode()
+                    self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body)+body)
+                elif line.startswith(b"GET /apk-data "):
+                    self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % apk.stat().st_size)
+                    with apk.open("rb") as stream:
+                        while block := stream.read(262144):
+                            self.wfile.write(block)
+                            time.sleep(.025)
             elif line.startswith((b"GET /updates ", b"GET /updates-ok ", b"GET /updates-direct ", b"GET /updates-down ")):
                 print("Update", verdict.decode(), flush=True)
                 if (verdict == b"DIRECT" and line.startswith(b"GET /updates ") or
