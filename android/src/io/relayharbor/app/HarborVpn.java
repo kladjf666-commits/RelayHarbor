@@ -471,6 +471,8 @@ public final class HarborVpn extends VpnService implements TunInterface {
             vpn.routes.beforeChange(false);
             vpn.pauseTun();
             vpn.apply(p);
+            if(p.residential&&!p.home.sameConnection(old.home))
+                Profile.require(!locked,"未确认住宅前置节点，已保留原配置");
             if(automatic!=null){
                 JSONObject g=groups.get(p.homeGroup);
                 Profile.require(automatic.getAsBoolean()&&!locked&&vpn.fixedFront()&&vpn.safeFront(false)

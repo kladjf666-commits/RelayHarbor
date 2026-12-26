@@ -352,7 +352,7 @@ public final class MainActivity extends Activity {
             if(!p.residential&&!concrete(p.homeGroup,currentNode(p.homeGroup))){
                 error="请先在首页的手动策略组选择具体代理节点";render();return;
             }
-            if(p.host.isEmpty()){editResidential(true);return;}
+            if(p.home.id.isEmpty()){editResidential(Residence.EMPTY,true);return;}
             change(x->x.residential=!x.residential);
         });
         r.addView(sw);add(box,r,0);
@@ -360,7 +360,12 @@ public final class MainActivity extends Activity {
             if((i==1)!=p.global)change(x->x.global=i==1);
         }),4);
         add(box,label(p.residential?(p.global?"公网 TCP 经当前节点转至住宅，保留局域网访问。":"保留直连和拦截，代理请求经当前节点转至住宅。"):"住宅已关闭。VPN 连接时，已识别的「仅住宅 IP」请求会被阻断。"),12);
-        add(box,entry(p.host.isEmpty()?"配置住宅代理":p.host+" · "+p.port,p.host.isEmpty()?"HTTP / HTTPS / SOCKS5":p.protocol+"  ·  本机加密",p.host.isEmpty()?"设置  ›":"编辑  ›",()->editResidential(false)),8);
+        if(p.home.id.isEmpty()){
+            add(box,entry("配置住宅代理","HTTP / HTTPS / SOCKS5","添加  ›",()->editResidential(Residence.EMPTY,false)),8);
+        }else{
+            add(box,entry(p.home.title(),p.home.subtitle()+"  ·  共 "+(p.otherHomes.size()+1)+" 份",
+                p.otherHomes.isEmpty()?"管理  ›":"切换  ›",this::manageHomes),8);
+        }
         LinearLayout quick=card();
         add(quick,entry("应用独立设置",p.policies.isEmpty()?"未设置的应用跟随顶部模式":"已设置 "+p.policies.size()+" 个应用","管理  ›",()->tab(2)),0);
         if(on&&Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
@@ -489,10 +494,62 @@ public final class MainActivity extends Activity {
         e.setBackground(states);pad(e,FIELD_INSET,8);return e;
     }
     String value(EditText e){return e.getText().toString().trim();}
-    void editResidential(boolean enable){
-        Sheet d=new Sheet("住宅代理",true);
+    // Only a change to the effective exit needs a live tunnel reload.
+    void changeHome(Change change,boolean reopen){
+        String expected=p.home.id;
+        task(()->{
+            Profile next=Vault.load(this);
+            Profile.require(expected.equals(next.home.id),"当前住宅已变更，请重新选择");
+            Residence previous=next.home;
+            boolean wasEnabled=next.residential;
+            change.update(next);
+            if(wasEnabled!=next.residential||next.residential&&!previous.sameConnection(next.home))
+                HarborVpn.save(this,next);
+            else Vault.save(this,next);
+            return next;
+        },next->{
+            p=next;
+            if(reopen&&!next.home.id.isEmpty())manageHomes();
+        });
+    }
+    void manageHomes(){
+        Sheet d=new Sheet("住宅 IP 配置");
+        add(d.body,label(p.residential?"点选即可切换出口，前置跟随首页节点。":"点选配置后，下次开启住宅 IP 时生效。"),0);
+        for(Residence item:p.residences()){
+            boolean current=item.id.equals(p.home.id);
+            LinearLayout r=row();
+            LinearLayout choice=entry(item.title(),item.subtitle(),current?"✓ 已选":"选用",()->{
+                d.dialog.dismiss();
+                if(!current)changeHome(x->x.selectHome(item.id),false);
+            });
+            if(current){
+                TextView mark=(TextView)choice.getChildAt(1);
+                mark.setTextColor(Color.WHITE);mark.setBackground(bg(SELECT,10));pad(mark,8,5);
+            }
+            choice.setSelected(current);grow(r,choice,0);
+            TextView edit=button("编辑",false,()->editResidential(item,false));
+            edit.setContentDescription("编辑 "+item.title());
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(WRAP,WRAP);
+            lp.setMarginStart(dp(10));r.addView(edit,lp);
+            add(d.body,r,8);line(d.body);
+        }
+        d.show("＋  添加住宅 IP",()->editResidential(Residence.EMPTY,false),
+            Math.min(640,206+74*(p.otherHomes.size()+1)));
+    }
+    void removeHome(Residence item){
+        new AlertDialog.Builder(this).setTitle("删除住宅配置")
+            .setMessage("确认删除「"+item.title()+"」和对应的本机凭据？")
+            .setNegativeButton("取消",null)
+            .setPositiveButton("删除",(dialog,which)->{
+                sheet.dismiss();
+                changeHome(x->x.removeHome(item.id),true);
+            }).show();
+    }
+    void editResidential(Residence item,boolean enable){
+        boolean adding=item.id.isEmpty(),current=!adding&&item.id.equals(p.home.id);
+        Sheet d=new Sheet(adding?"添加住宅 IP":"编辑住宅 IP",true);
         String[] protocols={"HTTP","HTTPS","SOCKS5"};
-        int[] selected={Arrays.asList(protocols).indexOf(p.protocol)};
+        int[] selected={Arrays.asList(protocols).indexOf(item.protocol)};
         LinearLayout selector=col();pad(selector,FIELD_INSET,0);
         Runnable redraw=new Runnable(){
             public void run(){
@@ -501,21 +558,34 @@ public final class MainActivity extends Activity {
             }
         };
         redraw.run();add(d.body,selector,0);
-        TextView note=label("使用 Mihomo，前置跟随首页节点。尚未集成 Xray。");pad(note,FIELD_INSET,0);add(d.body,note,8);
-        EditText host=d.input("服务器","域名或 IP 地址",p.host,false);
-        EditText port=d.input("端口","1 – 65535",p.port,false);port.setInputType(InputType.TYPE_CLASS_NUMBER);
-        EditText user=d.input("用户名","可选",p.user,false);
-        EditText pass=d.input("密码","可选",p.pass,true);
-        d.formLabel(label("仅在本机加密保存。更改联网策略时现有连接可能中断。"));
+        EditText title=d.input("配置名称","选填，默认使用服务器和端口",item.name,false);
+        title.setFilters(new InputFilter[]{new InputFilter.LengthFilter(40)});
+        EditText host=d.input("服务器","域名或 IP 地址",item.host,false);
+        EditText port=d.input("端口","1 – 65535",item.port,false);port.setInputType(InputType.TYPE_CLASS_NUMBER);
+        EditText user=d.input("用户名","可选",item.user,false);
+        EditText pass=d.input("密码","可选",item.pass,true);
+        CheckBox use=new CheckBox(this);
+        if(!current&&!p.home.id.isEmpty()){
+            use.setText("保存后选用此配置");use.setTextColor(INK);use.setMinHeight(dp(48));d.formLabel(use);
+        }
+        d.formLabel(label("本机加密保存。使用 Mihomo，前置跟随首页节点。切换出口可能短暂中断连接。"));
+        if(!adding){
+            if(current&&(p.residential||!p.otherHomes.isEmpty()))
+                d.formLabel(label(p.otherHomes.isEmpty()?"关闭住宅 IP 后可删除此配置。":"请先选用另一份配置，再删除当前配置。"));
+            else{
+                TextView remove=button("删除配置",false,()->removeHome(item));remove.setTextColor(RED);
+                LinearLayout wrap=col();pad(wrap,FIELD_INSET,0);add(wrap,remove,0);add(d.body,wrap,12);
+            }
+        }
         d.show(enable?"保存并开启住宅":"保存配置",()->{
-            Profile entry=new Profile();
-            entry.protocol=protocols[selected[0]];entry.host=value(host);entry.port=value(port);
-            entry.user=value(user);entry.pass=pass.getText().toString();
-            try{entry.validateResidential();}catch(Profile.Problem e){d.warn(e.getMessage());return;}
+            Residence edited=new Residence(adding?UUID.randomUUID().toString():item.id,value(title),
+                value(host),value(port),protocols[selected[0]],value(user),pass.getText().toString());
+            try{p.validateHome(edited,adding);}catch(Profile.Problem e){d.warn(e.getMessage());return;}
+            boolean select=use.isChecked();
             d.dialog.dismiss();
-            change(x->{x.protocol=entry.protocol;x.host=entry.host;x.port=entry.port;x.user=entry.user;
-                x.pass=entry.pass;if(enable)x.residential=true;});
-        },592);
+            changeHome(x->{x.putHome(edited,adding,select);if(enable)x.residential=true;},
+                !p.home.id.isEmpty()&&!select);
+        },720);
     }
     void chooseFile(String key){
         fileTarget=key;

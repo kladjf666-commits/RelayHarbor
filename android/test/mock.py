@@ -26,11 +26,12 @@ class Chain(socketserver.StreamRequestHandler):
                     self.request_line()
                     self.wfile.write(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
                     return
-                if line.startswith(b"CONNECT 10.0.2.2:39192 "):
+                if line.startswith((b"CONNECT 10.0.2.2:39192 ", b"CONNECT 10.0.2.2:39196 ")):
+                    backup = line.startswith(b"CONNECT 10.0.2.2:39196 ")
                     line = self.request_line()
                     if not line.startswith(b"CONNECT 10.0.2.2:39"):
                         return
-                    verdict = b"RESIDENTIAL"
+                    verdict = b"BACKUP" if backup else b"RESIDENTIAL"
                     self.wfile.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
                 line = self.request_line()
             if line.startswith((b"HEAD /generate_204 ", b"GET /generate_204 ")):
@@ -54,7 +55,7 @@ class Chain(socketserver.StreamRequestHandler):
                     self.wfile.write(b"%x\r\n" % len(chunk)+chunk+b"\r\n")
                 self.wfile.write(b"0\r\n\r\n")
             elif line.startswith(b"GET /location "):
-                value = {b"DIRECT": b"1", b"FRONT": b"2", b"RESIDENTIAL": b"3"}[verdict]
+                value = {b"DIRECT": b"1", b"FRONT": b"2", b"RESIDENTIAL": b"3", b"BACKUP": b"4"}[verdict]
                 body = b'{"ip":"192.0.2.'+value+b'","country":"ZZ","loc":"30,'+value+b'0"}'
                 self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body)+body)
             elif line.startswith(b"HEAD /denied "):

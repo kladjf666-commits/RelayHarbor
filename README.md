@@ -32,7 +32,7 @@
 | 设备 | 下载正式版 | 安装 |
 | --- | --- | --- |
 | Windows x64 | [1.2.3 · ZIP](https://github.com/kladjf666-commits/RelayHarbor/releases/download/windows-1.2.3/RelayHarbor-1.2.3-Windows-x64.zip) | 完整解压到独立文件夹，双击 `RelayHarbor.exe`。请保留同目录下的组件。 |
-| Android 10 及以上 | [1.0.1 · ARM64 手机](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.0.1/RelayHarbor-1.0.1-arm64-v8a.apk) · [x86_64 模拟器](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.0.1/RelayHarbor-1.0.1-x86_64.apk) | 安装对应的 APK。升级时直接覆盖安装，卸载会清除加密设置。 |
+| Android 10 及以上 | [1.1.0 · ARM64 手机](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.1.0/RelayHarbor-1.1.0-arm64-v8a.apk) · [x86_64 模拟器](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.1.0/RelayHarbor-1.1.0-x86_64.apk) | 安装对应的 APK。升级时直接覆盖安装，卸载会清除加密设置。 |
 | macOS 13 及以上 · Apple Silicon | [Mac 1.0.5 · ZIP](https://github.com/kladjf666-commits/RelayHarbor/releases/download/mac-1.0.5/RelayHarbor-1.0.5-macOS-arm64.zip) | 需安装 Apple 命令行工具。核对[校验值](macos/docs/validation-1.0.5.md)后解压，在原位置替换应用。此版采用本地签名，未经 Apple 公证，详见 [Mac 安装说明](macos/README.md)。 |
 
 [所有发行包和校验值](https://github.com/kladjf666-commits/RelayHarbor/releases) · [从旧版本升级](#升级与退出) · [自动联网说明](#自动化与隐私)
@@ -77,14 +77,15 @@ Windows 的 TUN 和订阅规则由同一个 Mihomo 处理。首次从普通连�
 <details>
 <summary><strong>Android 操作对照</strong> · 在哪里选节点、看地图和切换应用策略</summary>
 
-在「订阅」选中来源，回首页点策略组名称切组，点节点名称搜索或测速。连接后展开「出口 IP」查看前后对比。住宅设置在首页，按应用分流在「应用」，自动化与诊断在「工具」。
+在「订阅」选中来源，回首页点策略组名称切组，点节点名称搜索或测速。连接后展开「出口 IP」查看前后对比。首页「住宅 IP」支持添加、编辑和切换多份配置，前置始终跟随当前节点。按应用分流在「应用」，自动化与诊断在「工具」。
 
 <p align="center">
   <img src="android/docs/screenshots/speed-1.0.png" width="32%" alt="Android 1.0 首页的节点与住宅测速">
   <img src="android/docs/screenshots/map-1.0.png" width="32%" alt="Android 1.0 出口地图和住宅模式">
+  <img src="android/docs/screenshots/homes-1.1.0.png" width="32%" alt="Android 1.1.0 住宅 IP 配置列表">
 </p>
 
-图示为 Android 1.0。1.0.1 增加了版本检查。[查看 Android 使用说明](android/README.md)
+前两张图为 Android 1.0，第三张为 1.1.0 的住宅配置列表。[查看 Android 使用说明](android/README.md)
 
 </details>
 

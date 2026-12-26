@@ -30,7 +30,7 @@ python android/build.py --abi arm64-v8a
 构建会同时执行 ImportTest 和 WatchTest，分别验证导入与命名、自动切换时序和本地 HTTP/WS 探测。网络测试不依赖公网。
 
 
-使用 `python android/build.py --abi all --test-apks` 可额外构建独立的 probe.apk 和 check.apk，仅用于专用模拟器。测试操作、实测结果和未覆盖范围见 [1.0.1 验收记录](docs/validation-1.0.1.md) · [1.0 验收记录](docs/validation-1.0.md) · [0.4.0 验收记录](docs/validation-0.4.0.md)和[早期环境准备](docs/validation-0.3.0.md)。
+使用 `python android/build.py --abi all --test-apks` 可额外构建独立的 probe.apk 和 check.apk，仅用于专用模拟器。测试操作、实测结果和未覆盖范围见 [1.1.0 验收记录](docs/validation-1.1.0.md) · [1.0.1 验收记录](docs/validation-1.0.1.md) · [1.0 验收记录](docs/validation-1.0.md) · [0.4.0 验收记录](docs/validation-0.4.0.md)和[早期环境准备](docs/validation-0.3.0.md)。
 
 ## 更新检测回归
 
@@ -44,3 +44,10 @@ adb shell am instrument -w -e phase updates-ok io.relayharbor.check/io.relayharb
 ```
 
 分别模拟直连失败、代理失败、两路失败和两路成功。回显端口 39193 在测试订阅中默认直连，日志应同时出现 Update DIRECT 和 Update FRONT。检查版本排序、草稿和预发布过滤、分块响应、重连限频、手动检查和关闭开关。updates-ok 将上次成功时间前移到离满 24 小时还剩 1 秒，确认 VPN 持续连接时只重查代理路径。
+
+## 多住宅回归
+
+用 1.0.1 在专用模拟器中保留一份旧住宅 HTTP 配置（10.0.2.2 的 39192 端口），按 [原有环境准备](docs/validation-0.4.0.md#复跑方法) 配置 Alpha、Beta 和独立探针。更新主包、check.apk 和 probe.apk 后，启动本地 mock.py。
+
+- `adb shell am instrument -w -e phase homes-offline io.relayharbor.check/io.relayharbor.app.DeviceTest` 检查离线切换、凭据回读、切换订阅和移除。
+- 在已授权测试 VPN 的模拟器运行 `adb shell am instrument -w -e phase homes io.relayharbor.check/io.relayharbor.app.DeviceTest`。第二份 HTTP 住宅使用端口 39196。三个探针请求应同时从 RESIDENTIAL 变为 BACKUP，切回后恢复，模拟配置加载失败后仍为 RESIDENTIAL。

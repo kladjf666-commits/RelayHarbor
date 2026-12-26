@@ -50,7 +50,7 @@ public class Probe extends Activity {
                     int n=input.read(data);
                     if(n>0){
                         String response=new String(data,0,n,"US-ASCII");
-                        for(String word:new String[]{"RESIDENTIAL","DIRECT","FRONT"})if(response.contains(word))verdict=word;
+                        for(String word:new String[]{"RESIDENTIAL","BACKUP","DIRECT","FRONT"})if(response.contains(word))verdict=word;
                     }
                 }catch(Exception ignored){}
                 Log.i("HarborProbe",port+" "+verdict);

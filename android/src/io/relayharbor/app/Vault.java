@@ -51,12 +51,26 @@ final class Vault {
         readMap(d.getJSONObject("choices"),p.choices);
         Profile.require(p.id.isEmpty()?p.yaml.isEmpty():p.id.matches("original|[a-f0-9-]{36}"),"订阅标识无效");
     }
+    private static JSONObject writeHome(JSONObject d,Residence h)throws Exception{
+        return d.put("homeId",h.id).put("homeName",h.name).put("host",h.host).put("port",h.port)
+            .put("protocol",h.protocol).put("user",h.user).put("pass",h.pass);
+    }
+    private static Residence readHome(JSONObject d)throws Exception{
+        String host=d.getString("host");
+        if(host.isEmpty())return Residence.EMPTY;
+        // A deterministic ID keeps the first edit valid across loads of a 1.0.1 record.
+        String id=d.optString("homeId","legacy");
+        Profile.require(!id.isEmpty(),"住宅标识无效");
+        return new Residence(id,d.optString("homeName",""),host,d.getString("port"),
+            d.getString("protocol"),d.getString("user"),d.getString("pass"));
+    }
     static synchronized void save(Context ctx,Profile p)throws Exception{
         JSONArray saved=new JSONArray();
         for(Subscription item:p.saved.values())saved.put(encode(item));
-        JSONObject data=encode(p).put("saved",saved)
-            .put("host",p.host).put("port",p.port).put("user",p.user).put("pass",p.pass)
-            .put("protocol",p.protocol).put("global",p.global)
+        JSONArray others=new JSONArray();
+        for(Residence item:p.otherHomes.values())others.put(writeHome(new JSONObject(),item));
+        JSONObject data=writeHome(encode(p),p.home).put("saved",saved).put("otherHomes",others)
+            .put("global",p.global)
             .put("residential",p.residential).put("apps",new JSONObject(p.policies));
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE,key());
@@ -82,8 +96,14 @@ final class Vault {
             Profile.require(!item.id.isEmpty()&&!item.id.equals(p.id)&&!p.saved.containsKey(item.id),"订阅记录重复");
             p.saved.put(item.id,item);
         }
-        p.host=d.getString("host");p.port=d.getString("port");p.protocol=d.getString("protocol");
-        p.user=d.getString("user");p.pass=d.getString("pass");
+        p.home=readHome(d);
+        JSONArray others=d.optJSONArray("otherHomes");
+        for(int i=0;others!=null&&i<others.length();i++){
+            Residence h=readHome(others.getJSONObject(i));
+            Profile.require(!p.home.id.isEmpty()&&!h.id.isEmpty()&&!p.home.id.equals(h.id)&&!p.otherHomes.containsKey(h.id),
+                "住宅记录无效或重复");
+            p.otherHomes.put(h.id,h);
+        }
         p.global=d.getBoolean("global");p.residential=d.getBoolean("residential");
         readMap(d.getJSONObject("apps"),p.policies);
         return p;

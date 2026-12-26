@@ -25,7 +25,7 @@ public final class PolicyTest {
             "sub-rules:\n  news:\n  - MATCH,Select\n"+
             "rules:\n- DOMAIN,local.invalid,DIRECT\n- DOMAIN,ads.invalid,REJECT\n"+
             "- SUB-RULE,(DOMAIN,news.invalid),news\n- IP-CIDR,1.2.3.0/24,Select,no-resolve\n- MATCH,Select\n";
-        p.host="example.invalid";p.port="9999";p.protocol="HTTPS";p.user="u";p.pass="p:#\\\"";
+        p.home=new Residence("first","A","example.invalid","9999","HTTPS","u","p:#\\\"");
         p.policies.put("org.example.lock","only");p.policies.put("org.example.base","original");
         for(int mode=0;mode<3;mode++){
             p.residential=mode!=0;p.global=mode==2;
@@ -46,7 +46,7 @@ public final class PolicyTest {
             Map<String,Object> sub=Profile.map(c.get("sub-rules"));
             assert Profile.list(sub.get(Profile.ORIGINAL)).contains("MATCH,Select");
             Map<String,Object> exit=Profile.map(Profile.list(c.get("proxies")).get(1));
-            assert exit.get("dialer-proxy").equals("Select")&&p.pass.equals(exit.get("password"));
+            assert exit.get("dialer-proxy").equals("Select")&&p.home.pass.equals(exit.get("password"));
             assert Boolean.TRUE.equals(exit.get("tls"));
             if(mode==1){
                 assert r.contains("DOMAIN,local.invalid,DIRECT")&&r.contains("DOMAIN,ads.invalid,REJECT");
@@ -74,7 +74,7 @@ public final class PolicyTest {
         assert blocked.get(0).equals("UID,10911,REJECT");
         assert blocked.get(1).equals("PROCESS-NAME,org.example.lock,REJECT");
         assert blocked.contains("DOMAIN,local.invalid,DIRECT")&&blocked.contains("MATCH,Select");
-        assert !deny.payload.contains("example.invalid") && !deny.payload.contains(p.pass);
+        assert !deny.payload.contains("example.invalid") && !deny.payload.contains(p.home.pass);
         assert Profile.bypass("Direct")&&Profile.bypass("PASS")&&!Profile.bypass("TestFront");
 
         Profile multi=new Profile();
@@ -84,7 +84,7 @@ public final class PolicyTest {
             "- {name: Other, type: select, proxies: [B, A]}\n"+
             "rules:\n- DOMAIN,local.invalid,DIRECT\n- DOMAIN,ads.invalid,REJECT\n"+
             "- DOMAIN,example.invalid,A\n- MATCH,Other\n";
-        multi.host="house.invalid";multi.residential=true;
+        multi.home=new Residence("main","","house.invalid","1080","SOCKS5","","");multi.residential=true;
         multi.choices.put("Home","B");multi.policies.put("app.only","only");
         multi.policies.put("app.keep","original");
         multi.indexNodes();
@@ -120,7 +120,7 @@ public final class PolicyTest {
         String a=many.id;
         many.yaml=p.yaml;many.document="content://test/a";many.usage=u;
         many.homeGroup="Select";many.choices.put("Select","Node");
-        many.policies.put("org.example.lock","only");many.host="fixture.invalid";many.residential=true;
+        many.policies.put("org.example.lock","only");many.home=new Residence("main","","fixture.invalid","1080","SOCKS5","","");many.residential=true;
         many.insert(many.availableName("线路 A"));
         String b=many.id;
         assert many.title().equals("线路 A 2")&&many.choices.isEmpty()&&many.homeGroup.isEmpty();
@@ -128,7 +128,7 @@ public final class PolicyTest {
         many.activate(a);
         assert many.document.equals("content://test/a")&&many.homeGroup.equals("Select")&&many.usage==u;
         assert many.choices.get("Select").equals("Node")&&many.get(b).choices.get("Select").equals("Other");
-        assert many.hasOnly()&&many.residential&&many.host.equals("fixture.invalid");
+        assert many.hasOnly()&&many.residential&&many.home.host.equals("fixture.invalid");
         try{many.removeSubscription(a,false);throw new AssertionError();}catch(Profile.Problem expected){}
         many.removeSubscription(b,true);
         assert many.saved.isEmpty()&&many.id.equals(a);
@@ -148,7 +148,31 @@ public final class PolicyTest {
         assert p.choices.isEmpty();
         assert Profile.list(result(plain).get("rules")).contains("MATCH,"+Profile.TAG+"select");
         assert Profile.list(result(plain).get("proxy-groups")).size()==1;
-        invalid("not a subscription");
+        Profile homes=new Profile();
+        homes.yaml=p.yaml;
+        Residence houseA=p.home,houseB=new Residence("second","B","second.invalid","1080","SOCKS5","user2","private2");
+        homes.putHome(houseA,true,false);
+        homes.putHome(houseB,true,false);
+        assert homes.home==houseA&&homes.residences().size()==2;
+        homes.residential=true;
+        assert !homes.compile().contains("private2");
+        homes.selectHome(houseB.id);
+        String compiled=homes.compile();
+        assert compiled.contains("private2")&&!compiled.contains("example.invalid")&&compiled.contains("dialer-proxy: Select");
+        assert !homes.plan(true,Collections.emptyMap()).payload.contains("private2");
+        for(Runnable op:Arrays.<Runnable>asList(
+            ()->homes.putHome(new Residence("third","b","another.invalid","80","HTTP","",""),true,true),
+            ()->homes.putHome(new Residence("wrong","C","another.invalid","65536","HTTP","",""),true,true),
+            ()->homes.selectHome("missing"),()->homes.removeHome("second"))){
+            try{op.run();throw new AssertionError("bad home change accepted");}catch(Profile.Problem expected){}
+            assert homes.home==houseB&&homes.otherHomes.get("first")==houseA;
+        }
+        homes.removeHome("first");
+        try{homes.removeHome("second");throw new AssertionError("deleted live home");}catch(Profile.Problem expected){}
+        homes.residential=false;
+        homes.removeHome("second");
+        assert homes.home==Residence.EMPTY&&homes.residences().isEmpty();
+        invalid("not houseA subscription");
         invalid("!!java.lang.Object {}");
         invalid("proxies: &p [*p]");
         invalid("proxies: []");

@@ -30,7 +30,7 @@ public final class DeviceTest extends Instrumentation {
             String fixture=new String(Base64.getDecoder().decode(publicCert),"UTF-8");
             p.insert("Beta");p.importText(fixture);p.choices.put("Select","TestFront");
             p.insert("Alpha");p.importText(fixture);p.choices.put("Select","TestBackup");
-            p.host="10.0.2.2";p.port="39192";p.protocol="HTTP";
+            p.home=new Residence("legacy","","10.0.2.2","39192","HTTP","","");
             Vault.save(ctx,p);
         }
         expect(p.saved.size()>=1&&"Alpha".equals(p.name),"missing fixture profiles");
@@ -42,7 +42,9 @@ public final class DeviceTest extends Instrumentation {
             java.lang.reflect.Field oldFront=Subscription.class.getDeclaredField("front");
             oldFront.setAccessible(true);
             oldFront.set(b,"TestFront");oldFront.set(p,"TestOffline");
-            p.host="10.0.2.2";p.port="39192";p.protocol="HTTP";
+            Profile.class.getDeclaredField("host").set(p,"10.0.2.2");
+            Profile.class.getDeclaredField("port").set(p,"39192");
+            Profile.class.getDeclaredField("protocol").set(p,"HTTP");
             p.policies.put(PROBE,"original");Vault.save(ctx,p);step("0.2 seeded");return;
         }
         if(ctx.getPackageManager().getPackageInfo(ctx.getPackageName(),0).versionCode>=9){
@@ -52,6 +54,24 @@ public final class DeviceTest extends Instrumentation {
         ui=(MainActivity)startActivitySync(new Intent(ctx,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         waitWork();
         expect(ui.p!=null,"activity load");
+        if(phase.equals("homes-offline")){
+            expect("39192".equals(p.home.port)&&p.otherHomes.isEmpty(),"initial home");
+            try{
+                Residence alt=new Residence("spare","备用","10.0.2.2","39196","SOCKS5","spare","fixture-only");
+                act(()->ui.changeHome(x->x.putHome(alt,true,true),false));
+                Profile loaded=Vault.load(ctx);
+                expect(!loaded.residential&&loaded.home.id.equals("spare")&&loaded.home.pass.equals("fixture-only"),"offline save");
+                act(()->ui.switchSource(b.id));
+                expect(ui.p.home.id.equals("spare")&&ui.p.otherHomes.size()==1,"shared across subscriptions");
+                act(()->ui.changeHome(x->x.selectHome(p.home.id),false));
+                act(()->ui.changeHome(x->x.removeHome(alt.id),false));
+                expect(Vault.load(ctx).otherHomes.isEmpty(),"removed backup");
+                act(()->ui.changeHome(x->x.removeHome(p.home.id),false));
+                expect(Vault.load(ctx).home.id.isEmpty(),"empty");
+                step("offline selection, credentials, subscription switch, delete");
+            }finally{Vault.save(ctx,p);}
+            return;
+        }
         if(phase.equals("fresh")){
             expect(VpnService.prepare(ctx)!=null,"expected ungranted VPN");
             boolean had=ui.p.favorites.contains("TestFront");
@@ -66,7 +86,7 @@ public final class DeviceTest extends Instrumentation {
         }
         if(phase.equals("upgrade")||phase.equals("retest")){
             expect(p.manualName&&"TestBackup".equals(p.choices.get("Select"))&&"TestFront".equals(b.choices.get("Select"))
-                &&"Select".equals(ui.p.homeGroup)&&"39192".equals(p.port)&&"original".equals(p.policies.get(PROBE)),"migration");
+                &&"Select".equals(ui.p.homeGroup)&&"39192".equals(p.home.port)&&"original".equals(p.policies.get(PROBE)),"migration");
             for(Subscription item:Arrays.asList(p,b)){
                 try(InputStream in=ctx.getContentResolver().openInputStream(Uri.parse(item.document))){expect(in.read()>=0,"document");}
             }
@@ -154,7 +174,7 @@ public final class DeviceTest extends Instrumentation {
             RouteMonitor.first=RouteMonitor.second=base+"/generate_204";
             RouteMonitor.prefs(ctx).edit().putBoolean("ip",true).putBoolean("notice",true).commit();
         }
-        expect(updates||phase.equals("guard")||phase.equals("monitor")||phase.equals("watch")||phase.equals("routes")||phase.equals("live")||phase.equals("interrupt")||phase.equals("primary"),"unknown phase");
+        expect(phase.equals("homes")||updates||phase.equals("guard")||phase.equals("monitor")||phase.equals("watch")||phase.equals("routes")||phase.equals("live")||phase.equals("interrupt")||phase.equals("primary"),"unknown phase");
         expect(VpnService.prepare(ctx)==null,"authorize VPN on test emulator first");
         act(()->ui.startVpn());
         Thread.sleep(1200);waitWork();
@@ -178,6 +198,35 @@ public final class DeviceTest extends Instrumentation {
             step("interrupted switch retained active ID");return;
         }
         try{
+            if(phase.equals("homes")){
+                expect("legacy".equals(p.home.id)&&"39192".equals(p.home.port)&&p.otherHomes.isEmpty(),"legacy home migration");
+                act(()->ui.change(x->{x.residential=true;x.policies.put(PROBE,"only");}));
+                probe("RESIDENTIAL RESIDENTIAL RESIDENTIAL");
+                ProbeClient.Gate gate=HarborVpn.gate;
+                Residence alt=new Residence("spare","备用线路","10.0.2.2","39196","HTTP","","");
+                act(()->ui.changeHome(x->x.putHome(alt,true,false),false));
+                act(()->ui.changeHome(x->x.putHome(new Residence("spare","住宅 B",alt.host,alt.port,alt.protocol,"",""),false,false),false));
+                expect(HarborVpn.gate==gate&&Vault.load(ctx).otherHomes.get("spare").name.equals("住宅 B"),"inactive reload");
+                act(()->ui.changeHome(x->x.selectHome("spare"),false));
+                expect(HarborVpn.gate!=gate&&Vault.load(ctx).home.id.equals("spare"),"switch exit");
+                probe("BACKUP BACKUP BACKUP");
+                act(()->ui.manageHomes());Thread.sleep(600);
+                shell("screencap -p /sdcard/rh-homes.png");
+                act(()->ui.sheet.dismiss());
+                act(()->ui.changeHome(x->x.removeHome("spare"),false));
+                expect(!ui.error.isEmpty()&&Vault.load(ctx).home.id.equals("spare"),"delete protection");
+                act(()->ui.changeHome(x->x.selectHome(p.home.id),false));
+                probe("RESIDENTIAL RESIDENTIAL RESIDENTIAL");
+                expect(ui.currentNode("Select").equals("TestBackup")&&ui.p.residential,"unchanged front");
+                act(()->ui.changeHome(x->{
+                    x.selectHome("spare");
+                    x.yaml=x.yaml.replace("type: http","type: ss, cipher: invalid, password: fixture");
+                },false));
+                expect(ui.error.contains("内核拒绝")&&Vault.load(ctx).home.id.equals(p.home.id)&&HarborVpn.connected,"failed reload rollback");
+                probe("RESIDENTIAL RESIDENTIAL RESIDENTIAL");
+                step("migration, inactive edit, A-B-A only, front, protected deletion, rollback");
+                return;
+            }
             if(updates){
                 SharedPreferences store=AppUpdates.prefs(ctx);
                 awaitResult(()->!AppUpdates.checking());
@@ -281,7 +330,7 @@ public final class DeviceTest extends Instrumentation {
                 act(()->ui.selectNode("Select","TestFront"));
                 awaitResult(()->!m.checkingIp);
                 expect(!m.diagnosing&&m.report.isEmpty()&&m.frontMs==0&&m.homeMs==0,"stale results");
-                act(()->ui.change(x->{x.port="39197";x.policies.put(PROBE,"only");}));
+                act(()->ui.change(x->{x.home=new Residence(x.home.id,"","10.0.2.2","39197","HTTP","","");x.policies.put(PROBE,"only");}));
                 HarborVpn.work.submit(()->m.speed(true)).get();
                 awaitResult(()->!m.measuring);
                 expect(m.frontMs>0&&m.homeMs<0&&"TestFront".equals(ui.currentNode("Select")),"407 isolation");

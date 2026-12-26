@@ -11,7 +11,8 @@ final class Profile extends Subscription {
     static final String TAG = "__RelayHarbor_", ORIGINAL = TAG+"original";
     static final int LIMIT = 6*1024*1024;
     String previewIssue="";
-    String host="",port="1080",protocol="SOCKS5",user="",pass="";
+    Residence home=Residence.EMPTY;
+    final Map<String,Residence> otherHomes=new LinkedHashMap<>();
     boolean residential, global, providers;
     final Map<String,String> policies=new LinkedHashMap<>();
     final Map<String,Subscription> saved=new LinkedHashMap<>();
@@ -241,10 +242,44 @@ final class Profile extends Subscription {
         }
         return all;
     }
-    void validateResidential(){
-        require(!host.isEmpty() && !host.matches(".*[\\s/@?#].*") && (!host.contains(":")||host.indexOf(':')!=host.lastIndexOf(':')),"请填写主机名或 IP，端口请单独填写");
-        require(port.matches("[0-9]{1,5}")&&Integer.parseInt(port)>0&&Integer.parseInt(port)<=65535,"端口范围为 1 至 65535");
-        require(Arrays.asList("SOCKS5","HTTP","HTTPS").contains(protocol),"请选择住宅协议");
+    List<Residence> residences(){
+        List<Residence> result=new ArrayList<>();
+        if(!home.id.isEmpty())result.add(home);
+        result.addAll(otherHomes.values());
+        return result;
+    }
+    void validateHome(Residence item,boolean adding){
+        item.validate();
+        boolean exists=home.id.equals(item.id)||otherHomes.containsKey(item.id);
+        require(adding!=exists,"住宅配置已变更，请重新打开");
+        for(Residence old:residences()){
+            require(old.id.equals(item.id)||!old.title().equalsIgnoreCase(item.title()),
+                "已有同名配置，请填写不同的配置名称");
+        }
+    }
+    void putHome(Residence item,boolean adding,boolean select){
+        validateHome(item,adding);
+        if(home.id.isEmpty()||home.id.equals(item.id))home=item;
+        else{
+            otherHomes.put(item.id,item);
+            if(select)selectHome(item.id);
+        }
+    }
+    void selectHome(String key){
+        if(key.equals(home.id)&&!key.isEmpty())return;
+        Residence item=otherHomes.get(key);
+        require(item!=null,"住宅配置已移除，请重新选择");
+        item.validate();
+        otherHomes.remove(key);
+        otherHomes.put(home.id,home);
+        home=item;
+    }
+    void removeHome(String key){
+        if(home.id.equals(key)){
+            require(otherHomes.isEmpty(),"请先切换到其他住宅配置");
+            require(!residential,"请先关闭住宅 IP");
+            home=Residence.EMPTY;
+        }else require(otherHomes.remove(key)!=null,"住宅配置已移除");
     }
     boolean hasOnly(){return policies.containsValue("only");}
     static boolean bypass(String name){
@@ -268,11 +303,11 @@ final class Profile extends Subscription {
             if(exitName!=null)return exitName;
             String name=TAG+"exit_0";
             Map<String,Object> out=new LinkedHashMap<>();
-            out.put("name",name);out.put("server",host);out.put("port",Integer.parseInt(port));
-            out.put("type",protocol.equals("SOCKS5")?"socks5":"http");
-            out.put("tls",protocol.equals("HTTPS"));out.put("udp",false);
-            if(!user.isEmpty())out.put("username",user);
-            if(!pass.isEmpty())out.put("password",pass);
+            out.put("name",name);out.put("server",home.host);out.put("port",Integer.parseInt(home.port));
+            out.put("type",home.protocol.equals("SOCKS5")?"socks5":"http");
+            out.put("tls",home.protocol.equals("HTTPS"));out.put("udp",false);
+            if(!home.user.isEmpty())out.put("username",home.user);
+            if(!home.pass.isEmpty())out.put("password",home.pass);
             out.put("dialer-proxy",primary);
             nodes.add(out);exitName=name;return name;
         }
@@ -334,7 +369,7 @@ final class Profile extends Subscription {
                     provider.remove("path");
                 }
             }
-            if(residential)validateResidential();
+            if(residential)home.validate();
             if(list(c.get("proxy-groups")).isEmpty() && (!names.isEmpty()||!map(c.get("proxy-providers")).isEmpty())){
                 Map<String,Object> group=new LinkedHashMap<>();
                 group.put("name",TAG+"select");group.put("type","select");
