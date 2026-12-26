@@ -1799,7 +1799,7 @@ class RealCoreT06(unittest.TestCase):
 
 PACKAGE_T06 = Path(os.environ.get(
     'RH_STANDALONE_PACKAGE',
-    str(ROOT / 'build' / 'RelayHarbor-1.2.3')))
+    str(ROOT / 'build' / 'RelayHarbor-1.2.4')))
 
 
 @unittest.skipUnless(os.name == 'nt' and (PACKAGE_T06 / 'standalone.py').is_file()

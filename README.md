@@ -31,7 +31,7 @@
 
 | 设备 | 下载正式版 | 安装 |
 | --- | --- | --- |
-| Windows x64 | [1.2.3 · ZIP](https://github.com/kladjf666-commits/RelayHarbor/releases/download/windows-1.2.3/RelayHarbor-1.2.3-Windows-x64.zip) | 完整解压到独立文件夹，双击 `RelayHarbor.exe`。请保留同目录下的组件。 |
+| Windows x64 | [1.2.4 · ZIP](https://github.com/kladjf666-commits/RelayHarbor/releases/download/windows-1.2.4/RelayHarbor-1.2.4-Windows-x64.zip) | 完整解压到独立文件夹，双击 `RelayHarbor.exe`。请保留同目录下的组件。 |
 | Android 10 及以上 | [1.1.0 · ARM64 手机](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.1.0/RelayHarbor-1.1.0-arm64-v8a.apk) · [x86_64 模拟器](https://github.com/kladjf666-commits/RelayHarbor/releases/download/android-1.1.0/RelayHarbor-1.1.0-x86_64.apk) | 安装对应的 APK。升级时直接覆盖安装，卸载会清除加密设置。 |
 | macOS 13 及以上 · Apple Silicon | [Mac 1.0.5 · ZIP](https://github.com/kladjf666-commits/RelayHarbor/releases/download/mac-1.0.5/RelayHarbor-1.0.5-macOS-arm64.zip) | 需安装 Apple 命令行工具。核对[校验值](macos/docs/validation-1.0.5.md)后解压，在原位置替换应用。此版采用本地签名，未经 Apple 公证，详见 [Mac 安装说明](macos/README.md)。 |
 
@@ -93,9 +93,11 @@ Windows 的 TUN 和订阅规则由同一个 Mihomo 处理。首次从普通连�
 
 沿用刚才测通的节点。假设服务商提供的是 HTTP 入口 `192.0.2.31:1080`，通过这条住宅线路访问网站时，请求依次经过 **应用 → 东京 02 → 住宅代理 → 网站**。
 
-1. 打开「住宅 IP → 编辑配置」。已有住宅正在使用时，先关闭住宅再编辑。
+1. Windows 打开「住宅 IP → 新增配置」，其他平台打开住宅配置编辑页。
 2. 按服务商说明选择 HTTP、HTTPS 或 SOCKS5。服务器栏只填域名或 IP，端口单独填。需要认证时填入账号密码，换入口或用户名后重新输入密码。
 3. 保存并点「开启住宅」，再按下面的表选择模式。示例地址仅供说明，请换成自己的入口。
+
+**Windows 1.2.4 支持多个住宅代理。** 原配置自动保留。给不同出口命名后，点对应行的「切换」即可让新连接使用该出口。新增配置不会替换当前出口。每次使用一份配置，前置节点和应用分流策略保持不变。[管理多个住宅出口](windows/README.md#管理多个住宅出口)
 
 <p align="center"><img src="assets/guide/editor.png" width="620" alt="Windows 住宅代理配置。示例选择 HTTP 和 Xray，服务器与端口分开填写。"></p>
 
@@ -146,7 +148,7 @@ Windows 打开「设置 → 自动化」，Android 打开「工具」，Mac 打�
 | 功能 | 何时执行 | 需要知道的事 |
 | --- | --- | --- |
 | 自动测速 | 在首页或节点页更新延迟 | 会产生真实网络请求。Windows 用颜色标出快慢，可手动重测。 |
-| 出口 IP 对比 | 连接前后、切换线路时 | 默认开启。连接前的查询会让 IPinfo 看到原网络公网 IP。Windows 1.2.3 连接后如遇 IPinfo 限流，会通过本机代理改查 ipwho.is。查询站能看到该请求的出口 IP。 |
+| 出口 IP 对比 | 连接前后、切换线路时 | 默认开启。连接前的查询会让 IPinfo 看到原网络公网 IP。Windows 连接后如遇 IPinfo 限流，会通过本机代理改查 ipwho.is。查询站能看到该请求的出口 IP。 |
 | 节点失效时自动切换 | 开启后定期检查前置，连续失败才换节点 | 默认关闭。单个网站拒绝请求或住宅认证失败，不能据此判定前置失效。 |
 | 全部节点失效时切换订阅 | 开启上一项，再单独启用此项 | 请先保存备用订阅。当前订阅找不到可用节点并复测失败后，才尝试备用订阅。 |
 
@@ -227,7 +229,7 @@ Windows 出现恢复提示时，点「恢复联网」。Mac 请切回原网络�
 
 ## 升级与退出
 
-- **Windows 1.2 候选版、1.2.1 和 1.2.2** 可以直接升级到 1.2.3。打开「设置 → 软件更新 → 检查更新」。发现新版后点「下载更新」，签名校验通过后点「重启更新」。更新会断开代理，新版启动后请手动连接。1.1.1 及更早版本需先手动下载安装一次。
+- **Windows 1.2 候选版、1.2.1、1.2.2 和 1.2.3** 可以直接升级到 1.2.4。打开「设置 → 软件更新 → 检查更新」。发现新版后点「下载更新」，签名校验通过后点「重启更新」。更新会断开代理，新版启动后请手动连接。1.1.1 及更早版本需先手动下载安装一次。
 - **Android 1.0.1** 在「工具 → 版本更新」检查。收到提示后到发布页下载相同架构的 APK，直接覆盖安装。
 - **Mac 1.0.5** 在「设置 → 软件更新」检查。下载新版后，从菜单栏完全退出旧版，再替换应用，保留配置和钥匙串。
 

@@ -169,6 +169,51 @@ def profile_validate_loaded(profile):
             **({'engine': engine} if engine == 'xray' else {})}
 
 
+def profile_name(value):
+    return _clean_text(value, 64, '$.residential.name').strip()
+
+
+def profile_entries(config):
+    """Only the selected profile occupies the legacy slot used by policy builders."""
+    entries = []
+    if config.get('profile') is not None:
+        entries.append(dict(id=config.get('profileId', 'legacy'),
+                            name=config.get('profileName', ''), profile=config['profile']))
+    others = config.get('alternates', [])
+    if not isinstance(others, list) or (not entries and others):
+        raise StoreError('住宅代理列表损坏。')
+    seen = set()
+    result = []
+    for item in entries + others:
+        if not isinstance(item, dict):
+            raise StoreError('住宅代理记录损坏。')
+        key = item.get('id')
+        if (not isinstance(key, str) or not re.fullmatch('legacy|[0-9a-f]{32}', key)
+                or key in seen or item.get('profile') is None):
+            raise StoreError('住宅代理标识或配置损坏。')
+        seen.add(key)
+        try:
+            name = profile_name(item.get('name', ''))
+        except config_model.ConfigError:
+            raise StoreError('住宅代理名称损坏。') from None
+        result.append(dict(id=key, name=name, profile=profile_validate_loaded(item['profile'])))
+    return result
+
+
+def set_profiles(config, entries):
+    for key in ('profileId', 'profileName', 'alternates'):
+        config.pop(key, None)
+    config['profile'] = None
+    if entries:
+        first = entries[0]
+        # A migrated single profile must round-trip exactly for journal verification.
+        if len(entries) == 1 and first['id'] == 'legacy' and not first['name']:
+            config['profile'] = first['profile']
+            return
+        config.update(profile=first['profile'], profileId=first['id'],
+                      profileName=first['name'], alternates=entries[1:])
+
+
 def normalize_app_path(path):
     if not isinstance(path, str):
         _error('应用路径必须是完整 EXE 路径', field='$.apps.path', code='path')
@@ -328,12 +373,13 @@ class ResidentialStore:
             mode = value.get('mode', 'rule')
             if not isinstance(enabled, bool) or mode not in ('rule', 'global'):
                 raise StoreError('住宅/应用配置损坏。')
-            profile = profile_validate_loaded(value.get('profile'))
+            entries = profile_entries(value)
             apps = _clean_loaded_apps(value.get('apps', []))
             firefox = _check_firefox_record(value.get('firefox'), apps)
-            return {'version': CONFIG_VERSION, 'profile': profile,
-                    'enabled': enabled, 'mode': mode, 'apps': apps,
-                    'firefox': firefox}
+            config = {'version': CONFIG_VERSION, 'enabled': enabled, 'mode': mode,
+                      'apps': apps, 'firefox': firefox}
+            set_profiles(config, entries)
+            return config
         except StoreError:
             raise
         except Exception:
@@ -348,12 +394,12 @@ class ResidentialStore:
             raise
         record = {
             'version': CONFIG_VERSION,
-            'profile': copy.deepcopy(config.get('profile')),
             'enabled': bool(config.get('enabled')),
             'mode': config.get('mode', 'rule'),
             'apps': copy.deepcopy(config.get('apps', [])),
             'firefox': firefox,
         }
+        set_profiles(record, profile_entries(config))
         raw = json.dumps(record, ensure_ascii=False, sort_keys=True).encode('utf-8')
         try:
             protected = self.protector(raw, False)

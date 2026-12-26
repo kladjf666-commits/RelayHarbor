@@ -1343,7 +1343,9 @@ class WindowsT10Tests(unittest.TestCase):
         for label, mode, residential, defaults in (
                 ('R01', 'rule', None, original), ('R02', 'global', None, ['A'] * 3),
                 ('R03', 'direct', None, ['direct'] * 3),
-                ('R04', 'rule', 'rule', ['direct', 'BH', 'reject']),
+                # set_front('A') pins proxied residential traffic to A. Only
+                # the original-subscription column still uses the rule's B.
+                ('R04', 'rule', 'rule', ['direct', 'AH', 'reject']),
                 ('R05', 'rule', 'global', ['AH'] * 3)):
             if residential:
                 changed = s.set_residential(True, residential)

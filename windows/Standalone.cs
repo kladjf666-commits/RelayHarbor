@@ -22,9 +22,9 @@ using Forms=System.Windows.Forms;
 
 [assembly: AssemblyTitle("RelayHarbor")]
 [assembly: AssemblyProduct("RelayHarbor")]
-[assembly: AssemblyVersion("1.2.3.0")]
-[assembly: AssemblyFileVersion("1.2.3.0")]
-[assembly: AssemblyInformationalVersion("1.2.3")]
+[assembly: AssemblyVersion("1.2.4.0")]
+[assembly: AssemblyFileVersion("1.2.4.0")]
+[assembly: AssemblyInformationalVersion("1.2.4")]
 
 namespace RelayHarbor.Standalone {
  public sealed class StSource {
@@ -72,7 +72,11 @@ namespace RelayHarbor.Standalone {
     public string takeover, status, existing, message, error, originalSummary, plannedAddress;
  }
  public sealed class StResProfile {
-    public string type, server, username, engine;
+    public string id, name, type, server, username, engine;
+    public string ProtocolLabel {get{return (type??"").ToUpperInvariant();}}
+    public string Address {get{return server+"  ·  "+port;}}
+    public string Title {get{return String.IsNullOrEmpty(name)?Address:name;}}
+    public string Detail {get{return (String.IsNullOrEmpty(name)?"":Address+"   /   ")+ProtocolLabel+" · "+(engine=="xray"?"Xray":"Mihomo");}}
     public int port;
     public bool hasPassword;
  }
@@ -84,6 +88,7 @@ namespace RelayHarbor.Standalone {
     public bool configured, enabled, loaded, pausedNormalMode, xrayAvailable;
     public string status, mode, modeLabel, front, message, error;
     public StResProfile profile;
+    public StResProfile[] profiles;
     public StResApp[] apps;
  }
  public sealed class StFirefox {
@@ -1108,7 +1113,7 @@ namespace RelayHarbor.Standalone {
             :(state.status=="error"?"未连接 · 出错":"未连接");
         Get<TextBlock>("DiagConnection").Text=(expired?"状态待确认":connect)+
             (String.IsNullOrEmpty(lastRead)?"":" · 更新于 "+lastRead);
-        var packageVersion=String.IsNullOrEmpty(state.betaVersion)?"1.2.3":state.betaVersion;
+        var packageVersion=String.IsNullOrEmpty(state.betaVersion)?"1.2.4":state.betaVersion;
         Win.Title="RelayHarbor "+packageVersion;
         Get<TextBlock>("DiagCoreVersion").Text="内核："+(state.coreVersion??"未读取");
         Get<TextBlock>("DiagPort").Text=expired?"本机端口：无法确认":state.connected
@@ -1205,12 +1210,16 @@ namespace RelayHarbor.Standalone {
             OptionalText("ResMessage","");
             return;
         }
-        var p=res.profile;
+        RenderProfiles(res);
+        var p=Editing?editingProfile:res.profile;
         string sig=(res.status??"")+"|"+(p==null?"none":((p.type??"")+"|"+(p.server??"")+"|"+p.port+"|"+(p.username??"")+"|"+(p.hasPassword?"1":"0")));
         sig+="|"+(p==null?"":p.engine)+"|"+res.xrayAvailable;
         OptionalText("ResEngineHint",res.xrayAvailable?"":"未找到 Xray 内核包。");
+        sig+="|"+(p==null?"":p.id+"|"+p.name);
         if(sig!=resProfileSignature){
             resProfileSignature=sig;
+            Get<TextBox>("ResName").Text=p==null?"":p.name??"";
+            Get<TextBlock>("ResPasswordLabel").Text=p!=null&&p.hasPassword?"密码（留空保留）":"密码（可选）";
             // Non-HTTP profiles carry no HTTP preference. Older saved HTTP profiles use Mihomo.
             bool useXray=p!=null&&p.type=="http"?p.engine=="xray":res.xrayAvailable;
             Get<RadioButton>(useXray?"ResXray":"ResMihomo").IsChecked=true;
@@ -1242,7 +1251,7 @@ namespace RelayHarbor.Standalone {
         Get<RadioButton>("HeroGlobal").IsChecked=res.mode=="global";
         updatingResMode=false;
         Get<Button>("HomeResToggle").Content=Get<Button>("ResToggle").Content=res.enabled?"关闭住宅":"开启住宅";
-        if(res.enabled)Get<PasswordBox>("ResPassword").Clear();
+        if(res.enabled&&!Editing)Get<PasswordBox>("ResPassword").Clear();
     }
     void SaveResidential(){
         string type=Get<RadioButton>("ResTypeHttps").IsChecked==true?"https":
@@ -1255,6 +1264,8 @@ namespace RelayHarbor.Standalone {
             ShowLocalError("住宅代理端口应为 1–65535。");return;
         }
         var cmd=Cmd("save_residential");
+        if(Editing)cmd["profileId"]=editingProfile==null?"":editingProfile.id;
+        cmd["name"]=Get<TextBox>("ResName").Text.Trim();
         bool useXray=type=="http"&&Get<RadioButton>("ResXray").IsChecked==true;
         if(useXray&&!state.residential.xrayAvailable){ShowLocalError("未找到 Xray 内核包，请安装内核或选择 Mihomo。");return;}
         cmd["engine"]=useXray?"xray":"mihomo";
@@ -2377,7 +2388,11 @@ namespace RelayHarbor.Standalone {
         bool resReady=res!=null;
         bool resEnabled=resReady&&res.enabled;
         bool resError=resReady&&(res.status=="error"||!String.IsNullOrEmpty(res.error));
-        bool resLocked=busy||!resReady||resEnabled||resError;
+        bool editingCurrent=!Editing||(editingProfile!=null&&resReady&&res.profile!=null&&res.profile.id==editingProfile.id);
+        bool resLocked=busy||!resReady||(resEnabled&&editingCurrent)||resError;
+        Get<TextBox>("ResName").IsEnabled=!resLocked;
+        Get<Button>("AddResidential").IsEnabled=Get<ItemsControl>("OtherProfiles").IsEnabled=!busy&&resReady&&!resError&&!expired;
+        Get<Button>("DeleteResidential").IsEnabled=!busy&&resReady&&!resError&&!resEnabled&&!expired;
         Get<RadioButton>("ResTypeHttp").IsEnabled=!resLocked;
         Get<RadioButton>("ResTypeHttps").IsEnabled=!resLocked;
         Get<RadioButton>("ResTypeSocks").IsEnabled=!resLocked;

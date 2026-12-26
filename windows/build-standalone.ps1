@@ -1,4 +1,4 @@
-param([switch]$Test, [ValidatePattern('^[A-Za-z0-9_-]+$')][string]$Variant, [string]$TestDirectory, [ValidateSet('1.2.3')][string]$Release = '1.2.3', [switch]$PackageOnly)
+param([switch]$Test, [ValidatePattern('^[A-Za-z0-9_-]+$')][string]$Variant, [string]$TestDirectory, [ValidateSet('1.2.4')][string]$Release = '1.2.4', [switch]$PackageOnly)
 $ErrorActionPreference = 'Stop'
 if ($PackageOnly -and $Test) { throw 'PackageOnly cannot be combined with -Test.' }
 $root = (Get-Item -LiteralPath "$PSScriptRoot\..").FullName
@@ -126,7 +126,7 @@ $manifest = [ordered]@{
     yaml = [ordered]@{ module = 'rh_pyyaml'; version = '6.0.3'; libyaml = $false }
     runtime = [ordered]@{ distribution = 'CPython 3.14.7 embedded amd64'; python_path_file = 'runtime/python.exe' }
     xray = [ordered]@{ version = 'v26.12.22'; path = $xrayName; sha256 = $xrayHash }
-    features = @('crash-recovery-journal','independent-relay-repair','firefox-binding','residential-chain','tun','smart-failover','diagnostics')
+    features = @('crash-recovery-journal','independent-relay-repair','firefox-binding','residential-chain','residential-profiles','tun','smart-failover','diagnostics')
     files = $manifestFiles
 }
 $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath "$out\package.json" -Encoding UTF8

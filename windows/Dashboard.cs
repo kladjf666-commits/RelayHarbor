@@ -273,19 +273,69 @@ namespace RelayHarbor.Standalone {
         Get<RadioButton>("TakeoverSystem").Checked+=(s,e)=>AccessHint();
         Get<RadioButton>("TakeoverLocal").Checked+=(s,e)=>AccessHint();
         Get<RadioButton>("TakeoverTun").Checked+=(s,e)=>AccessHint();
-        Get<Button>("EditResidential").Click+=(s,e)=>{
-            Get<TextBlock>("FormError").Text="";
-            Get<Grid>("Workspace").IsEnabled=false;
-            Get<Grid>("Overlay").Visibility=Visibility.Visible;
-            Get<ScrollViewer>("SheetScroll").ScrollToTop();
-            Get<TextBox>("ResServer").Focus();
-        };
+        Get<Button>("EditResidential").Click+=(s,e)=>OpenProfile(state.residential.profile);
+        Get<Button>("AddResidential").Click+=(s,e)=>OpenProfile(null);
+        Get<Button>("DeleteResidential").Click+=(s,e)=>RemoveProfile(state.residential.profile);
+        Get<ItemsControl>("OtherProfiles").AddHandler(Button.ClickEvent,new RoutedEventHandler(ProfileAction));
         Get<Button>("CloseSheet").Click+=(s,e)=>CloseEditor();
         Get<Button>("CancelSheet").Click+=(s,e)=>CloseEditor();
         Win.Loaded+=(s,e)=>{if(autoRefresh)CheckService();};
         Get<Button>("Power").IsEnabled=false;
     }
+    StResProfile editingProfile;
+    string renderedProfiles;
+    void RenderProfiles(StResidential res){
+        bool any=res.profile!=null;
+        Get<Border>("CurrentProfileBadge").Visibility=Get<Button>("DeleteResidential").Visibility=
+            Get<Button>("EditResidential").Visibility=Show(any);
+        var others=(res.profiles??new StResProfile[0]).Where(p=>any&&p.id!=res.profile.id).ToArray();
+        string signature=String.Join("\n",others.Select(p=>p.id+"\t"+p.Title+"\t"+p.Detail+"\t"+p.username+"\t"+p.hasPassword));
+        if(renderedProfiles==signature)return;
+        renderedProfiles=signature;
+        Get<ItemsControl>("OtherProfiles").ItemsSource=others;
+    }
+    void ProfileAction(object sender,RoutedEventArgs e){
+        var button=e.OriginalSource as Button;
+        var entry=button==null?null:button.DataContext as StResProfile;
+        if(entry==null||busy||expired)return;
+        switch(button.Tag as string){
+            case "edit":OpenProfile(entry);break;
+            case "delete":RemoveProfile(entry);break;
+            case "switch":
+                var cmd=Cmd("switch_residential");
+                cmd["profileId"]=entry.id;
+                Execute(cmd);
+                break;
+        }
+    }
+    void RemoveProfile(StResProfile entry){
+        if(entry==null||busy||expired)return;
+        var res=state.residential;
+        var prompt="删除住宅配置「"+entry.Title+"」及其保存的凭据？";
+        if(res.profile.id==entry.id&&res.profiles!=null&&res.profiles.Length>1)
+            prompt+="\n删除后将选中「"+res.profiles[1].Title+"」，住宅保持关闭。";
+        if(MessageBox.Show(Win,prompt,"删除住宅配置",MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+        var cmd=Cmd("remove_residential");
+        cmd["profileId"]=entry.id;
+        Execute(cmd);
+    }
+    void OpenProfile(StResProfile entry){
+        editingProfile=entry;
+        Get<TextBlock>("ProfileHeading").Text=entry==null?"新增住宅配置":"编辑住宅配置";
+        Get<TextBlock>("FormError").Text="";
+        Get<Grid>("Workspace").IsEnabled=false;
+        Get<Grid>("Overlay").Visibility=Visibility.Visible;
+        Get<PasswordBox>("ResPassword").Clear();
+        Get<TextBox>("ResServer").Clear();Get<TextBox>("ResPort").Clear();Get<TextBox>("ResUser").Clear();
+        Get<RadioButton>("ResTypeHttp").IsChecked=true;
+        resProfileSignature="";
+        UpdateResidential();UpdateControls();
+        Get<ScrollViewer>("SheetScroll").ScrollToTop();
+        Get<TextBox>("ResName").Focus();
+    }
     void CloseEditor(){
+        editingProfile=null;
         Get<PasswordBox>("ResPassword").Clear();
         Get<Grid>("Overlay").Visibility=Visibility.Collapsed;
         Get<Grid>("Workspace").IsEnabled=true;
@@ -299,6 +349,9 @@ namespace RelayHarbor.Standalone {
         ResizeAtlas(size.Width);
         double content=size.Width-32;
         bool single=content<700;
+        Dock profileDock=content<560?Dock.Bottom:Dock.Right;
+        DockPanel.SetDock(Get<WrapPanel>("CurrentProfileActions"),profileDock);
+        Get<ItemsControl>("OtherProfiles").Tag=profileDock;
         Get<UniformGrid>("DiagnosticsGrid").Columns=Get<UniformGrid>("Shortcuts").Columns=single?1:2;
         bool stacked=content<960;
         var latency=Get<Border>("LatencyTile");
@@ -443,7 +496,7 @@ namespace RelayHarbor.Standalone {
         Get<Button>("Power").IsEnabled=state!=null&&!busy&&(connected||(!repair&&(state.source==null||Get<Button>("Connect").IsEnabled)));
         Get<Button>("Power").ToolTip=connected?"断开连接":state!=null&&state.source!=null?"连接代理":"先添加订阅";
         Get<Button>("RefreshTop").IsEnabled=!busy;
-        Get<Button>("EditResidential").IsEnabled=Get<Button>("ResSave").IsEnabled;
+        Get<Button>("EditResidential").IsEnabled=Get<Button>("DeleteResidential").IsEnabled;
         Get<Button>("CloseSheet").IsEnabled=Get<Button>("CancelSheet").IsEnabled=!busy;
         Get<StackPanel>("ProxyActions").Visibility=Show(confirm||repair||(state!=null&&ProxyWarning()!=""));
         Get<Button>("ConfirmProxy").Visibility=Get<Button>("CancelProxy").Visibility=Show(confirm);
@@ -498,8 +551,8 @@ namespace RelayHarbor.Standalone {
         Get<TextBlock>("SubDetail").Text=hasTotal?(sub.refreshStatus=="error"?"上次已用 ":"已用 ")+FormatQuota(usage.used)+" / "+FormatQuota(usage.total)+"    "+fraction.ToString("P0"):state.source==null?"支持本地 YAML 和 HTTPS 地址":"服务商未提供流量额度";
         ((ScaleTransform)Get<Border>("UsedBar").RenderTransform).ScaleX=fraction;
         var p=res==null?null:res.profile;
-        Get<TextBlock>("Endpoint").Text=p==null?"尚未配置住宅代理":p.server+"  ·  "+p.port;
-        OptionalText("Protocol",p==null?"":(p.type??"").ToUpperInvariant()+" · "+(p.engine=="xray"?"Xray":"Mihomo"));
+        Get<TextBlock>("Endpoint").Text=p==null?"尚未配置住宅代理":p.Title;
+        OptionalText("Protocol",p==null?"":p.Detail);
         if(expired)RenderRoutes(false,residential);
         ShowTunStatus();
         DrawTraffic(active&&state.traffic!=null?state.traffic.realtime:null,DateTime.UtcNow);

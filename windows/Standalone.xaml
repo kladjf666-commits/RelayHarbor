@@ -854,7 +854,10 @@
    <StackPanel x:Name="ResidentialPage" Visibility="Collapsed">
     <Border Style="{StaticResource Card}" Margin="0,0,0,12">
      <StackPanel>
-      <Border Margin="0,0,12,12"><StackPanel Orientation="Horizontal"><Border Width="36" Height="36" CornerRadius="11" Background="{DynamicResource HighlightBrush}"><Viewbox Width="20" Height="20"><Canvas Width="24" Height="24"><Path Data="M12 2 L21 6 V12 Q20 19 12 22 Q4 19 3 12 V6Z M8 12 L11 15 16 9" Stroke="{DynamicResource AccentInk}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/></Canvas></Viewbox></Border><TextBlock Style="{StaticResource Section}" VerticalAlignment="Center" Text="住宅代理" Margin="12,0,0,0"/></StackPanel></Border>
+      <DockPanel Margin="0,0,0,12">
+       <Button x:Name="AddResidential" DockPanel.Dock="Right" Style="{StaticResource Secondary}" Content="＋ 新增配置"/>
+       <Border Margin="0,0,12,0"><StackPanel Orientation="Horizontal"><Border Width="36" Height="36" CornerRadius="11" Background="{DynamicResource HighlightBrush}"><Viewbox Width="20" Height="20"><Canvas Width="24" Height="24"><Path Data="M12 2 L21 6 V12 Q20 19 12 22 Q4 19 3 12 V6Z M8 12 L11 15 16 9" Stroke="{DynamicResource AccentInk}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/></Canvas></Viewbox></Border><TextBlock Style="{StaticResource Section}" VerticalAlignment="Center" Text="住宅代理" Margin="12,0,0,0"/></StackPanel></Border>
+      </DockPanel>
       <WrapPanel>
        <Button x:Name="ResidentialRule" Content="住宅规则（兼容占位）" Visibility="Collapsed" IsEnabled="False"/>
        <Button x:Name="ResidentialGlobal" Content="住宅全局（兼容占位）" Visibility="Collapsed" IsEnabled="False"/>
@@ -873,14 +876,44 @@
        <Button x:Name="ResToggle" Content="开启住宅" Style="{StaticResource Primary}" Padding="16,0" Margin="0,0,8,6"/>
       </WrapPanel>
       <TextBlock x:Name="ResMessage" Style="{StaticResource Meta}" Margin="0,0,0,8" TextWrapping="Wrap" Text=""/>
-      <DockPanel Margin="0,12,0,0">
-       <Button x:Name="EditResidential" DockPanel.Dock="Right" Content="编辑配置" Style="{StaticResource Secondary}"/>
+      <DockPanel Margin="0,8,0,0">
+       <WrapPanel x:Name="CurrentProfileActions" DockPanel.Dock="Right" HorizontalAlignment="Right" VerticalAlignment="Center">
+        <Button x:Name="EditResidential" Content="编辑配置" Style="{StaticResource Secondary}" Margin="0,4,0,0"/>
+        <Button x:Name="DeleteResidential" Content="删除" Style="{StaticResource Weak}" Margin="8,4,0,0"/>
+       </WrapPanel>
        <Border Width="40" Height="40" CornerRadius="11" Background="{DynamicResource HighlightBrush}"><Viewbox Width="20" Height="20"><Canvas Width="24" Height="24"><Path Data="M9 15 L15 9 M8 9 L5 12 A5 5 0 0 0 12 19 L15 16 M16 15 L19 12 A5 5 0 0 0 12 5 L9 8" Stroke="{DynamicResource AccentInk}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/></Canvas></Viewbox></Border>
        <StackPanel Margin="12,0">
-        <TextBlock x:Name="Endpoint" Style="{StaticResource Metric}" Text="尚未配置住宅代理"/>
+        <DockPanel>
+         <Border x:Name="CurrentProfileBadge" Background="{DynamicResource HighlightBrush}" CornerRadius="6" Padding="7,2" Margin="0,0,8,0">
+          <TextBlock Text="当前" Foreground="{DynamicResource AccentInk}" FontSize="12"/>
+         </Border>
+         <TextBlock x:Name="Endpoint" Style="{StaticResource Metric}" VerticalAlignment="Center" Text="尚未配置住宅代理"/>
+        </DockPanel>
         <TextBlock x:Name="Protocol" Style="{StaticResource Meta}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
        </StackPanel>
       </DockPanel>
+      <ItemsControl x:Name="OtherProfiles" Tag="Right">
+       <ItemsControl.ItemTemplate>
+        <DataTemplate>
+         <Border BorderThickness="0,1,0,0" BorderBrush="{DynamicResource BorderBrushSoft}" Padding="0,14,0,0" Margin="0,14,0,0">
+          <DockPanel>
+           <WrapPanel HorizontalAlignment="Right" VerticalAlignment="Center" DockPanel.Dock="{Binding Tag, RelativeSource={RelativeSource AncestorType=ItemsControl}}">
+            <Button Content="切换" Tag="switch" Style="{StaticResource Secondary}" Margin="0,4,0,0"/>
+            <Button Content="编辑" Tag="edit" Style="{StaticResource Weak}" Margin="8,4,0,0"/>
+            <Button Content="删除" Tag="delete" Style="{StaticResource Weak}" Margin="8,4,0,0"/>
+           </WrapPanel>
+           <Border Width="40" Height="40" CornerRadius="11" Background="{DynamicResource SoftBrush}">
+            <TextBlock Text="{Binding ProtocolLabel}" FontWeight="SemiBold" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource HintBrush}"/>
+           </Border>
+           <StackPanel Margin="12,0" VerticalAlignment="Center">
+            <TextBlock Style="{StaticResource Metric}" Text="{Binding Title}"/>
+            <TextBlock Style="{StaticResource Meta}" Text="{Binding Detail}" Margin="0,4,0,0"/>
+           </StackPanel>
+          </DockPanel>
+         </Border>
+        </DataTemplate>
+       </ItemsControl.ItemTemplate>
+      </ItemsControl>
       <TextBlock x:Name="ResFirefoxInfo" Style="{StaticResource Meta}" Margin="0,8,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
      </StackPanel>
     </Border>
@@ -1125,10 +1158,12 @@
      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
      <DockPanel Margin="24,16,16,12">
       <Button DockPanel.Dock="Right" x:Name="CloseSheet" Style="{StaticResource Icon}" AutomationProperties.Name="关闭" ToolTip="关闭"><Viewbox Width="18" Height="18"><Canvas Width="24" Height="24"><Path Data="M5 5 L19 19 M19 5 L5 19" Stroke="{DynamicResource BodyBrush}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/></Canvas></Viewbox></Button>
-      <TextBlock Style="{StaticResource Section}" Text="住宅代理配置" FontSize="18" VerticalAlignment="Center"/>
+      <TextBlock x:Name="ProfileHeading" Style="{StaticResource Section}" Text="住宅代理配置" FontSize="18" VerticalAlignment="Center"/>
      </DockPanel>
      <ScrollViewer x:Name="SheetScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <StackPanel Margin="24,8,24,16">
+      <TextBlock Style="{StaticResource Meta}" Text="配置名称（可选）"/>
+      <TextBox x:Name="ResName" Style="{StaticResource Field}" Tag="例如：美国住宅 01" MaxLength="64" Margin="0,4,0,12" AutomationProperties.Name="住宅配置名称"/>
       <TextBlock Style="{StaticResource Meta}" Text="代理类型"/>
       <WrapPanel Margin="0,4,0,8">
        <RadioButton x:Name="ResTypeHttp" GroupName="ResType" Content="HTTP" IsChecked="True" Margin="0,0,16,6"/>
@@ -1169,7 +1204,7 @@
         <TextBox x:Name="ResUser" Tag="选填" Style="{StaticResource Field}" Margin="0,4,0,0" AutomationProperties.Name="住宅代理用户名"/>
        </StackPanel>
        <StackPanel Grid.Column="2">
-        <TextBlock Style="{StaticResource Meta}" Text="密码（可选，留空保留）"/>
+        <TextBlock Style="{StaticResource Meta}" x:Name="ResPasswordLabel" Text="密码（可选）"/>
         <PasswordBox Foreground="{DynamicResource BodyBrush}" x:Name="ResPassword" Height="40" Padding="16,0" VerticalContentAlignment="Center" Background="{DynamicResource SurfaceBrush}" Margin="0,4,0,0" AutomationProperties.Name="住宅代理密码"/>
        </StackPanel>
       </Grid>

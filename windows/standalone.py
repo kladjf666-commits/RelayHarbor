@@ -46,7 +46,7 @@ import xray_home
 import migration
 import recovery
 
-DEFAULT_VERSION = '1.2.3'
+DEFAULT_VERSION = '1.2.4'
 
 
 def _package_version():
@@ -1002,7 +1002,10 @@ class StandaloneSession:
         else:
             status = 'saved'
         apps = residential_policy.app_public_list(cfg, self._path_validator)
-        profile = residential_policy.profile_public(cfg.get('profile'))
+        profiles = [dict(residential_policy.profile_public(row['profile']),
+                         id=row['id'], name=row['name'])
+                    for row in residential_policy.profile_entries(cfg)]
+        profile = profiles[0] if profiles else None
         mode = cfg.get('mode', 'rule')
         front = self._residential_front(self.model, self.source_key) if self.model else ''
         return {
@@ -1015,6 +1018,7 @@ class StandaloneSession:
             'modeLabel': '住宅全局' if mode == 'global' else '住宅规则',
             'pausedNormalMode': enabled,
             'profile': profile,
+            'profiles': profiles,
             'front': front,
             'apps': apps,
             'message': (self._residential_error or (
@@ -2884,7 +2888,7 @@ class StandaloneSession:
                 return self.state()
             if takeover == 'tun' and (self.connected or not tun_bridge.available()):
                 self.error = ('请先断开当前连接再启用 TUN。' if self.connected
-                              else '此版本缺少 TUN 组件，请使用完整的 Windows 1.2.3 安装包。')
+                              else '此版本缺少 TUN 组件，请使用完整的 Windows 1.2.4 安装包。')
                 return self.state()
             if takeover not in ('local', 'system', 'tun'):
                 self.error = '接管方式无效。'
@@ -3925,33 +3929,60 @@ class StandaloneSession:
 
     # ------------------------------------------------ residential / apps
     def save_residential(self, fields):
+        return self._manage_residential('save', fields)
+
+    def _manage_residential(self, operation, fields):
         with self._lock:
             self._check_core()
             if self._recovery_blocked():
                 return self.state()
             if self._residential_error:
-                self.error = self._residential_error
-                return self.state()
-            if self.residential_config.get('enabled'):
-                self.error = '请先关闭住宅再编辑住宅代理配置。'
-                return self.state()
+                return self._error_result(self._residential_error)
+            cfg = copy.deepcopy(self.residential_config)
+            entries = residential_policy.profile_entries(cfg)
+            # Old save commands edit the selected entry. An explicit empty ID
+            # creates a new entry and never inherits credentials.
             data = dict(fields or {})
-            try:
-                profile = residential_policy.normalize_profile(
-                    data, self.residential_config.get('profile'))
-                if profile.get('engine') == 'xray':
-                    xray_home.checked_archive()
-            except config_model.ConfigError as exc:
-                self.error = str(exc)
-                return self.state()
-            new_cfg = copy.deepcopy(self.residential_config)
-            new_cfg['profile'] = profile
-            warning = self._persist_residential_locked(new_cfg)
+            key = data.get('profileId', entries[0]['id'] if entries and operation == 'save' else '')
+            index = next((i for i, row in enumerate(entries) if row['id'] == key), None)
+            if index is None and (operation != 'save' or key != ''):
+                return self._error_result('找不到这份住宅配置，请刷新后重试。')
+            if operation == 'switch':
+                if index == 0:
+                    self.error = self.notice = ''
+                    return self.state()
+                entries.insert(0, entries.pop(index))
+                residential_policy.set_profiles(cfg, entries)
+                if cfg['enabled']:
+                    return self._commit_residential(cfg, switching=True)
+                notice = '已选择住宅配置，开启住宅后生效。'
+            else:
+                if cfg['enabled'] and (index == 0 or not entries):
+                    return self._error_result('请先关闭住宅再编辑或删除当前配置。')
+                if operation == 'remove':
+                    entries.pop(index)
+                    notice = '已删除住宅配置。'
+                else:
+                    previous = entries[index] if index is not None else {}
+                    try:
+                        name = residential_policy.profile_name(data.get('name', previous.get('name', '')))
+                        profile = residential_policy.normalize_profile(data, previous.get('profile'))
+                        if profile.get('engine') == 'xray':
+                            xray_home.checked_archive()
+                    except config_model.ConfigError as exc:
+                        return self._error_result(str(exc))
+                    row = dict(id=key or secrets.token_hex(16), name=name, profile=profile)
+                    if index is None:
+                        entries.append(row)
+                    else:
+                        entries[index] = row
+                    notice = '住宅代理配置已加密保存。'
+                residential_policy.set_profiles(cfg, entries)
+            warning = self._persist_residential_locked(cfg)
             if warning:
-                self.error = warning
-                return self.state()
+                return self._error_result(warning)
             self.error = ''
-            self.notice = '住宅代理配置已加密保存。'
+            self.notice = notice
             return self.state()
 
     def set_residential(self, enabled=None, mode=None):
@@ -3977,52 +4008,59 @@ class StandaloneSession:
             if new_cfg == current:
                 self.error = ''
                 return self.state()
-            if new_cfg.get('enabled') and not new_cfg.get('profile'):
-                self.error = '请先保存住宅代理配置。'
-                return self.state()
-            if new_cfg.get('enabled') and new_cfg['profile'].get('engine') == 'xray':
-                if not self.model or not xray_home.PACKAGE.is_file():
-                    self.error = '请先放好 Xray 内核包、导入订阅并选择具体节点。'
-                    return self.state()
-            if self.model is not None:
-                try:
-                    residential_policy.PolicyBuilder(
-                        self.model, port=1, normal_mode=self.mode,
-                        normal_front=self._effective_front(self.model, self.source_key),
-                        residential_enabled=bool(new_cfg.get('enabled')),
-                        residential_mode=new_cfg.get('mode', 'rule'),
-                        follow_selection=self._follow_selection(self.source_key),
-                        residential_front=self._residential_front(self.model, self.source_key),
-                        profile=new_cfg.get('profile'),
-                        apps=new_cfg.get('apps', []),
-                        path_validator=self._path_validator).compile(self.model)
-                except Exception as exc:
-                    self.error = self._describe_error(exc)
-                    return self.state()
-            label = '住宅全局' if new_cfg.get('mode', 'rule') == 'global' else '住宅规则'
-            if self.connected:
-                if not new_cfg.get('enabled'):
-                    notice = '住宅已关闭，已恢复普通模式：{}。'.format(
-                        subscription_policy.MODE_LABELS.get(self.mode, self.mode))
-                elif current.get('enabled'):
-                    notice = '已切换住宅模式：{}。'.format(label)
-                else:
-                    notice = '住宅已开启（{}），普通模式已暂停。'.format(label)
-                front = self._effective_front(self.model, self.source_key)
-                return self._apply_live_policy(
-                    self.mode, front, self.source_key, res_config=new_cfg,
-                    persist_residential=True, persist_normal_mode=False,
-                    notice_text=notice)
-            warning = self._persist_residential_locked(new_cfg)
-            if warning:
-                self.error = warning
-                return self.state()
-            self.error = ''
-            if new_cfg.get('enabled'):
-                self.notice = '住宅已打开（{}），连接后加载；普通模式将暂停。'.format(label)
-            else:
-                self.notice = '住宅已关闭；仅住宅应用保持拒绝。'
+            return self._commit_residential(new_cfg)
+
+    def _commit_residential(self, new_cfg, *, switching=False):
+        """Under the session lock, verify the new chain before committing the selection."""
+        current = self.residential_config
+        if new_cfg.get('enabled') and not new_cfg.get('profile'):
+            self.error = '请先保存住宅代理配置。'
             return self.state()
+        if new_cfg.get('enabled') and new_cfg['profile'].get('engine') == 'xray':
+            if not self.model or not xray_home.PACKAGE.is_file():
+                self.error = '请先放好 Xray 内核包、导入订阅并选择具体节点。'
+                return self.state()
+        if self.model is not None:
+            try:
+                residential_policy.PolicyBuilder(
+                    self.model, port=1, normal_mode=self.mode,
+                    normal_front=self._effective_front(self.model, self.source_key),
+                    residential_enabled=bool(new_cfg.get('enabled')),
+                    residential_mode=new_cfg.get('mode', 'rule'),
+                    follow_selection=self._follow_selection(self.source_key),
+                    residential_front=self._residential_front(self.model, self.source_key),
+                    profile=new_cfg.get('profile'),
+                    apps=new_cfg.get('apps', []),
+                    path_validator=self._path_validator).compile(self.model)
+            except Exception as exc:
+                self.error = self._describe_error(exc)
+                return self.state()
+        label = '住宅全局' if new_cfg.get('mode', 'rule') == 'global' else '住宅规则'
+        if self.connected:
+            if not new_cfg.get('enabled'):
+                notice = '住宅已关闭，已恢复普通模式：{}。'.format(
+                    subscription_policy.MODE_LABELS.get(self.mode, self.mode))
+            elif switching:
+                notice = '住宅配置已切换，新连接将使用所选出口。'
+            elif current.get('enabled'):
+                notice = '已切换住宅模式：{}。'.format(label)
+            else:
+                notice = '住宅已开启（{}），普通模式已暂停。'.format(label)
+            front = self._effective_front(self.model, self.source_key)
+            return self._apply_live_policy(
+                self.mode, front, self.source_key, res_config=new_cfg,
+                persist_residential=True, persist_normal_mode=False,
+                notice_text=notice)
+        warning = self._persist_residential_locked(new_cfg)
+        if warning:
+            self.error = warning
+            return self.state()
+        self.error = ''
+        if new_cfg.get('enabled'):
+            self.notice = '住宅已打开（{}），连接后加载；普通模式将暂停。'.format(label)
+        else:
+            self.notice = '住宅已关闭；仅住宅应用保持拒绝。'
+        return self.state()
 
     @staticmethod
     def _firefox_profile_message(exc):
@@ -4662,6 +4700,8 @@ class StandaloneSession:
             return self.set_mode(cmd.get('mode'))
         if action in ('set_front',):
             return self.set_front(cmd.get('node'))
+        if action in ('switch_residential', 'remove_residential'):
+            return self._manage_residential('switch' if action == 'switch_residential' else 'remove', cmd)
         if action in ('save_residential', 'residential_save'):
             return self.save_residential(cmd)
         if action in ('set_residential', 'residential_set'):

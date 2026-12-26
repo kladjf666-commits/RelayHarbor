@@ -87,7 +87,7 @@ class TestT12 {
             foreach(var btn in CardButtons(VisualTreeHelper.GetChild(root,i)))yield return btn;
     }
     static void Preview(){
-        var s=new StState{betaVersion="1.2.3",coreVersion="v1.19.35",status="idle",mode="rule",modeLabel="规则",
+        var s=new StState{betaVersion="1.2.4",coreVersion="v1.19.35",status="idle",mode="rule",modeLabel="规则",
             systemProxy=new StSysProxy{status="idle",adapterAvailable=true},
             residential=new StResidential{mode="rule",status="idle",apps=new StResApp[0]}};
         Dictionary<string,object> last=null;
@@ -109,12 +109,12 @@ class TestT12 {
         Check(!ui.Get<Button>("StartupRestore").IsEnabled&&!ui.Get<Button>("RecoveryContinue").IsEnabled,"no stale recovery action");
         foreach(var old in new[]{"CheckTun","MigratePreview","RecoveryInfo","SettingsScope","BetaBadge","LinkHint"})
             Check(ui.Win.FindName(old)==null,"removed "+old);
-        Check(ui.Win.Title=="RelayHarbor 1.2.3","single version");
+        Check(ui.Win.Title=="RelayHarbor 1.2.4","single version");
         s.supportsNodeLinks=true;ui.ApplyState(s);
-        Check(ui.Win.Title=="RelayHarbor 1.2.3","node links keep title");
+        Check(ui.Win.Title=="RelayHarbor 1.2.4","node links keep title");
         s.supportsSubscriptionTitles=true;ui.ApplyState(s);
         s.hasBundledRoots=true;ui.ApplyState(s);
-        Check(ui.Win.Title=="RelayHarbor 1.2.3","backend features keep title");
+        Check(ui.Win.Title=="RelayHarbor 1.2.4","backend features keep title");
         foreach(var name in new[]{"ResMessage","ResFirefoxInfo","DiagError","HttpResult","WsResult"})
             Check(ui.Get<TextBlock>(name).Visibility==Visibility.Collapsed,"hide idle "+name);
         Check(!ui.Get<Button>("ProbeIP").IsEnabled&&!ui.Get<Button>("ProbeAll").IsEnabled,"offline probes blocked");
@@ -521,6 +521,31 @@ class TestT12 {
                 Check(viewport.VerticalOffset>0,"page scrolling still works");
             }
         }
+        s.residential.profile.id="first";s.residential.profile.name="洛杉矶 · 工作";
+        s.residential.profiles=new[]{s.residential.profile,
+            new StResProfile{id="second",name="东京 · 备用",server="192.0.2.45",type="http",engine="xray",port=8080,username="user",hasPassword=true},
+            new StResProfile{id="third",server="residential.gateway.example.test",type="https",port=443}};
+        s.residential.enabled=true;s.residential.loaded=true;ui.ApplyState(s);
+        DrawScaled(ui,"T124-profiles",1080,720);
+        DrawScaled(ui,"T124-profiles-small",420,600);CheckNoHorizontalOverflow(ui,"profiles");
+        var profileList=ui.Get<ItemsControl>("OtherProfiles");
+        Check(profileList.Items.Count==2&&!ui.Get<Button>("DeleteResidential").IsEnabled,"protected current profile");
+        var profileActions=CardButtons(profileList).ToArray();
+        Tap(profileActions.First(b=>b.Tag as string=="switch"));DrainOnce(ui);
+        Check((string)last["action"]=="switch_residential"&&(string)last["profileId"]=="second","select by id");
+        Tap(profileActions.First(b=>b.Tag as string=="edit"));
+        Check(ui.Get<TextBox>("ResName").Text=="东京 · 备用"&&ui.Get<TextBox>("ResUser").Text=="user","edit spare");
+        ui.Get<PasswordBox>("ResPassword").Password="test-only";ui.ApplyState(s);
+        Check(ui.Get<PasswordBox>("ResPassword").Password=="test-only","poll preserves draft");
+        Press(ui,"CancelSheet");
+        Press(ui,"AddResidential");
+        Check(ui.Get<TextBox>("ResServer").Text==""&&ui.Get<TextBox>("ResUser").Text==""&&
+              ui.Get<PasswordBox>("ResPassword").Password==""&&ui.Get<TextBox>("ResName").Text=="","new profile is empty");
+        ui.Get<TextBox>("ResName").Text="备用二";ui.Get<TextBox>("ResServer").Text="192.0.2.80";
+        ui.Get<TextBox>("ResPort").Text="8080";Press(ui,"ResSave");DrainOnce(ui);
+        Check((string)last["action"]=="save_residential"&&(string)last["profileId"]==""&&
+              (string)last["name"]=="备用二","add profile while enabled");
+        s.residential.enabled=s.residential.loaded=false;ui.ApplyState(s);
         Press(ui,"EditResidential");
         ui.Get<RadioButton>("ResTypeHttp").IsChecked=true;
         Check(!ui.Get<RadioButton>("ResXray").IsEnabled,"absent Xray disabled");

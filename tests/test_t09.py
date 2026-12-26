@@ -462,6 +462,86 @@ class RMatrix(T09Fixture):
         })
 
 
+class MultipleResidences(T09Fixture):
+    def test_legacy_record_and_independent_credentials(self):
+        s = self.prepared()
+        old = dict(rp.empty_config(), profile=self.profile(), mode='global')
+        path = self.data / 'residential.bin'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(cipher(json.dumps(old).encode(), False))
+        s._load_residential()
+        self.assertEqual(s.state()['residential']['profile']['id'], 'legacy')
+        self.assertTrue(s.save_residential(dict(self.profile(password=''), profileId=''))['error'])
+        a = s.save_residential(dict(self.profile(password='second-secret'), profileId='', name='备用'))
+        self.assertFalse(a['error'], a['error'])
+        self.assertNotIn('second-secret', str(a))
+        self.assertNotIn(FAKE_PASSWORD, str(a))
+        self.assertNotIn(b'second-secret', path.read_bytes())
+        active, backup = a['residential']['profiles']
+        self.assertEqual(active['id'], 'legacy')
+        key = backup['id']
+        self.assertTrue(s.save_residential(dict(self.profile(password='', port=31555), profileId=key))['error'])
+        self.assertFalse(s.save_residential(dict(self.profile(password=''), profileId=key, name='新名称'))['error'])
+        s.handle(dict(action='switch_residential', profileId=key))
+        config = s.residential_store.load()
+        self.assertEqual(config['profile']['password'], 'second-secret')
+        self.assertEqual(config['alternates'][0]['profile']['password'], FAKE_PASSWORD)
+        self.assertEqual(config['profileName'], '新名称')
+        self.assertEqual(config['mode'], 'global')
+        self.assertFalse(config['enabled'])
+        for action in ('switch_residential', 'remove_residential', 'save_residential'):
+            self.assertTrue(s.handle(dict(action=action, profileId='missing', **self.profile()))['error'])
+        self.assertEqual(s.residential_store.load(), config)
+        s.close()
+        other = self.session()
+        self.assertEqual(other.state()['residential']['profile']['id'], key)
+        r = other.handle(dict(action='remove_residential', profileId=key))
+        self.assertEqual(r['residential']['profile']['id'], 'legacy')
+        r = other.handle(dict(action='remove_residential', profileId='legacy'))
+        self.assertEqual(r['residential']['profiles'], [])
+        self.assertFalse(other.residential_store.load()['profile'])
+
+    def test_live_rollback_and_locks(self):
+        from unittest.mock import patch
+        s = self.connected_normal()
+        old = s.save_residential(self.profile())['residential']['profile']['id']
+        self.assertFalse(s.set_residential(True, 'global')['error'])
+        before = self.core.load_calls
+        self.assertTrue(s.handle(dict(action='remove_residential', profileId=old))['error'])
+        result = s.save_residential(dict(self.profile(port=39009, password='second-secret'), profileId=''))
+        key = result['residential']['profiles'][1]['id']
+        self.assertEqual(self.core.load_calls, before)
+        self.assertNotIn('second-secret', str(s.api.payload))
+        with patch.object(s.residential_store, 'save', side_effect=rp.StoreError('fixture')):
+            result = s.handle(dict(action='switch_residential', profileId=key))
+        self.assertTrue(result['error'])
+        self.assertTrue(result['connected'])
+        self.assertEqual(result['residential']['profile']['id'], old)
+        self.assertEqual(s.residential_store.load()['profileId'], old)
+        self.assertNotIn('second-secret', str(s.api.payload))
+        result = s.handle(dict(action='switch_residential', profileId=key))
+        self.assertFalse(result['error'], result['error'])
+        self.assertTrue(result['residential']['loaded'])
+        self.assertEqual(result['residential']['mode'], 'global')
+        self.assertEqual(s.residential_store.load()['profileId'], key)
+        self.assertNotIn(FAKE_PASSWORD, str(s.api.payload))
+        self.assertFalse(s.handle(dict(action='remove_residential', profileId=old))['error'])
+        self.assertTrue(s.state()['residential']['loaded'])
+
+    def test_damaged_list_is_never_overwritten(self):
+        s = self.prepared()
+        s.save_residential(self.profile())
+        path = self.data / 'residential.bin'
+        data = json.loads(cipher(path.read_bytes(), True))
+        for bad in ([dict(id=data['profileId'], profile=self.profile())], [None], 'broken'):
+            data['alternates'] = bad
+            raw = cipher(json.dumps(data).encode(), False)
+            path.write_bytes(raw)
+            s._load_residential()
+            self.assertTrue(s.save_residential(self.profile())['error'])
+            self.assertEqual(path.read_bytes(), raw)
+
+
 class ResidentialStoreAndAuth(T09Fixture):
     def test_profile_encrypted_keep_password_and_identity_change(self):
         s = self.prepared()
@@ -1176,13 +1256,21 @@ class RealCoreT09(T09Fixture):
                        {'action': 'save_app', 'path': sys.executable, 'policy': 'residential'},
                        {'action': 'set_residential', 'enabled': True, 'mode': 'global'}])
         self.assertTrue(first[-1]['residential']['enabled'])
+        added = batch([dict(action='save_residential', profileId='', name='Second',
+                            **self.profile(port=39007, password=secret + '2'))])[0]
+        first_id, second_id = [p['id'] for p in added['residential']['profiles']]
+        self.assertEqual(first_id, first[-1]['residential']['profile']['id'])
         encrypted = (self.data / 'residential.bin').read_bytes()
         self.assertFalse(secret.encode() in encrypted)
         restored = json.loads(standalone.dpapi_protect(encrypted, True))
         self.assertTrue(restored['profile']['password'] == secret)
+        self.assertTrue(restored['alternates'][0]['profile']['password'] == secret + '2')
+        switched = batch([dict(action='switch_residential', profileId=second_id)])
+        self.assertEqual(switched[0]['residential']['profile']['id'], second_id)
         second = batch([{'action': 'read'}, {'action': 'connect', 'port': 0},
                         {'action': 'read'}, {'action': 'disconnect'}])
         self.assertEqual(len(second[0]['apps']), 1)
+        self.assertEqual(second[0]['residential']['profile']['id'], second_id)
         self.assertTrue(second[2]['connected'] and second[2]['residential']['loaded'])
         self.assertFalse(second[-1]['connected'])
         record('T09-packaged.json', dict(package=package.name, dpapi_roundtrip=True,
@@ -1479,6 +1567,26 @@ class RealCoreT09(T09Fixture):
         self.assertFalse(s.set_residential(False)['error'])
         self.assertFalse(s.set_residential(True, 'global')['error'])
         verify('default', 'x.test', 'remember-front', 'BH')
+        # Switch between two real loopback HTTP exits on the same running core.
+        other = t05.StaticServer(t06.T06ForwardHandler, marker='J')
+        t05.start_server(other)
+        self.addCleanup(other.close)
+        other.target_port, other.echo_port = target_port, other.server_address[1]
+        added = s.save_residential(dict(self.profile(port=other.echo_port), profileId='', name='Second'))
+        self.assertFalse(added['error'], added['error'])
+        original_id, new_id = [p['id'] for p in added['residential']['profiles']]
+        pid = s.host.pid
+        for key, node in [(new_id, other), (original_id, home)]:
+            front_b.echo_port = node.server_address[1]
+            changed = s.handle(dict(action='switch_residential', profileId=key))
+            self.assertFalse(changed['error'], changed['error'])
+            self.assertEqual(s.host.pid, pid)
+            self.assertEqual(changed['residential']['front'], 'B')
+            self.assertEqual(changed['residential']['mode'], 'global')
+            previous = len(target.records)
+            self.assertTrue(request('default', 'x.test', 'residence-' + node.marker))
+            self.assertEqual(len(target.records), previous + 1)
+            self.assertEqual(target.records[-1]['via'], node.marker)
         record('T09-C-real-paths.json', {'extra': table[45:]})
         s.disconnect()
         s.close()

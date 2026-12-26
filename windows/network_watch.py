@@ -15,7 +15,7 @@ import subscriptions
 
 TEST_URLS = ('https://cp.cloudflare.com/generate_204', 'https://www.gstatic.com/generate_204')
 CHANGES = {'select', 'set_front', 'switch', 'sub_switch', 'set_mode', 'mode',
-           'residential_set', 'set_residential', 'residential_mode', 'set_residential_mode'}
+           'residential_set', 'set_residential', 'switch_residential', 'residential_mode', 'set_residential_mode'}
 
 
 def baseline(sealed):

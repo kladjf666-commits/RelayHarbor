@@ -436,7 +436,7 @@ class TestStandalone {
     [STAThread]
     static void Main(string[] args) {
         root = args[0];
-        bin = args.Length > 1 ? args[1] : Path.Combine(root, "RelayHarbor-1.2.3");
+        bin = args.Length > 1 ? args[1] : Path.Combine(root, "RelayHarbor-1.2.4");
         string exe = Path.Combine(bin, "RelayHarbor.exe");
         try {
             var packaged = System.Reflection.Assembly.Load(File.ReadAllBytes(exe));
